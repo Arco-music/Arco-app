@@ -37,6 +37,8 @@ enum class Screen { Home, Workstation, Loops, Studio, Drums, Synth, Keys, Phrase
 const char* screenTitle(Screen s);
 // any number of bars from 1 to the limit: a grid of numbers (plus Free), and "Type a number…"
 void pickBars(juce::Component* target, int now, int maxBars, bool free, std::function<void(int)> done);
+// 2.7: where the MIDI keyboard plays, and which MIDI devices are listened to
+void midiMenu(juce::Component* target, juce::Rectangle<int> r, AudioHost& h, std::function<void()> learn = nullptr);
 
 class TopBar : public juce::Component, private juce::Timer {
 public:
@@ -48,7 +50,8 @@ private:
     void timerCallback() override { repaint(); for (auto* c : owned) c->repaint(); }
     juce::OwnedArray<juce::Component> owned;
     Pill *home = nullptr, *rew = nullptr, *play = nullptr, *rec = nullptr, *click = nullptr, *count = nullptr, *undo = nullptr, *save = nullptr, *setup = nullptr, *look = nullptr, *bars = nullptr;
-    juce::Rectangle<int> posR, bpmR, sigR, titleR, meterR;
+    juce::Rectangle<int> posR, bpmR, sigR, titleR, meterR, midiR;
+    int midiSeenLast = 0; juce::uint32 midiFlashAt = 0; int midiCount = -1;
     float bpmStart = 0, dragY = 0; bool bpmDrag = false;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;

@@ -208,6 +208,28 @@ inline int runProbe(AudioHost& h) {
             h.audioDeviceIOCallbackWithContext(ins, NI, outs, NO, N, ctx); h.model.tick(); }
         check(G.recState.load() == 3 && std::abs(G.recClip.len - 480000) < 600 && std::abs(G.recClip.beats - 20.0) < 0.01, "LIVE LOOPS: 5 bars (any number) recorded", (double) G.recClip.len);
         G.stopAll(); G.recState.store(0); G.cell[0][1].store(nullptr); G.recBars.store(2); for (auto& v : ib) std::fill(v.begin(), v.end(), 0.0f);
+        // 2.7: the sound card's delay - a take of a microphone is moved earlier by it, its end still filled in while it plays
+        {
+            long t = 0; auto ramp = [&](long k) { return 0.5f * (float) ((k % 96000) / 96000.0); };   // the same at every bar line
+            auto take = [&](int lat, std::vector<float>& outv) {
+                G.latency.store(lat); G.cell[0][2].store(nullptr); G.recBars.store(1); G.record(0, 2);
+                for (int b = 0; b < (int) (6.0 * 48000 / N) && G.recState.load() != 3; ++b) {
+                    for (int i = 0; i < N; ++i) ib[0][(size_t) i] = ramp(t + i);
+                    t += N; h.audioDeviceIOCallbackWithContext(ins, NI, outs, NO, N, ctx); h.model.tick(); }
+                outv.assign(G.recClip.l.begin(), G.recClip.l.begin() + G.recClip.len);
+                G.stopAll(); G.recState.store(0); G.cell[0][2].store(nullptr);
+            };
+            // the takes must start on the same bar phase as the ramp: the first bar line comes after a whole number of bars from t = 0
+            std::vector<float> a, b; take(0, a); take(1000, b);
+            G.latency.store(0);
+            float e1 = 0, e2 = 0;
+            if (a.size() >= 95990 && b.size() >= 95990) {
+                for (int k = 5000; k < 6000; ++k) e1 = juce::jmax(e1, std::abs(b[(size_t) k] - a[(size_t) (k + 1000)]));
+                for (int k = 96000 - 700; k < 96000 - 250; ++k) e2 = juce::jmax(e2, std::abs(b[(size_t) k] - a[(size_t) ((k + 1000) % 96000)]));
+            } else e1 = e2 = 1;
+            check(e1 < 0.002f && e2 < 0.002f, "LIVE LOOPS: a microphone take moved earlier by the card's delay (1000 samples), its end filled in", juce::jmax(e1, e2));
+            for (auto& v : ib) std::fill(v.begin(), v.end(), 0.0f);
+        }
     }
     // ---- SYNTH: LFO 1 dropped on the cutoff moves it (the knob on the screen follows the same value)
     {

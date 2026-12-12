@@ -25,6 +25,13 @@ public:
     void sustain(bool down);
     void allOff();
     bool takesNotes() const { return kind.load() != KSynth; }
+    // 2.7: everything else a MIDI keyboard sends (pitch bend, the wheels and knobs, pressure) - a plug-in hears it all
+    void midiRaw(const juce::MidiMessage& m) {
+        if (kind.load() != KPlugin) return;
+        const juce::SpinLock::ScopedLockType sl(midiLock); midiPending.addEvent(m, 0); }
+    juce::String nowName() const {           // what the keys play now, in words
+        switch (kind.load()) { case KModular: return "MODULAR"; case KSampler: return samplerName.isNotEmpty() ? samplerName : juce::String("SAMPLED");
+                               case KPlugin: return pluginName.isNotEmpty() ? pluginName : juce::String("PLUG-IN"); default: return "SYNTH"; } }
     // ---- audio thread
     void render(float* L, float* R, int n, double sampleRate, double bpm, double beat) override;
     void setInputs(const float* const* l4, const float* mL, const float* mR) override { for (int j = 0; j < 4; ++j) modular.live[j] = l4[j]; modular.mixL = mL; modular.mixR = mR; }

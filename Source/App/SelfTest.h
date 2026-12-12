@@ -844,6 +844,26 @@ inline int runSelfTest(AudioHost& h, const juce::File& dir) {
         m.set("master", 75); h.clearMidiMap();
         check(h.linkText("p:master").isEmpty(), "  FORGET ALL unlinks everything");
     }
+    // 2.7: where a MIDI keyboard plays - AUTO follows the screen, or always one place; a note is let go where it was played
+    {
+        h.midiTo.store(AudioHost::DestAuto); h.drumKeys = true;
+        bool a1 = h.midiDestNow() == AudioHost::DestDrums && h.midiDestName() == "DRUM MACHINE";
+        h.midiTo.store(AudioHost::DestSynth);
+        bool a2 = h.midiDestNow() == AudioHost::DestSynth && h.midiDestName() == h.rack.nowName();
+        h.midiTo.store(AudioHost::DestAuto);
+        int seen0 = h.midiSeen.load();
+        h.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 74, 64));     // (a knob: counted, sent on)
+        h.keys.noteOn(1, 60, 0.8f);                                       // what the MIDI keyboard's note does (on the message thread)
+        bool held = h.heldDrums.count(60) == 1;
+        h.drumKeys = false;                                               // the screen changed while the key is down
+        h.keys.noteOff(1, 60, 0.0f);
+        bool let = h.heldDrums.empty() && h.midiSeen.load() >= seen0 + 1;
+        h.midiTo.store(AudioHost::DestStudio);
+        bool a3 = h.midiDestNow() == (h.studioHasInstrument() ? AudioHost::DestStudio : AudioHost::DestSynth);
+        h.midiTo.store(AudioHost::DestAuto);
+        check(a1 && a2 && a3 && held && let, "MIDI: AUTO follows the screen, or always one place; a key is let go where it was pressed",
+              (double) a1 + 2 * a2 + 4 * a3 + 8 * held + 16 * let);
+    }
     // the sound card settings: what happens when a device does not open
     {
         h.devices.addAudioDeviceType(std::make_unique<FakeType>());

@@ -82,6 +82,33 @@ void Segments::paint(juce::Graphics& g) {
                say(g, items[i], c.toNearestInt(), fsize, Theme::sub(), 2, juce::Justification::centred); }
     }
 }
+void midiMenu(juce::Component* target, juce::Rectangle<int> r, AudioHost& h, std::function<void()> learn) {
+    juce::PopupMenu m;
+    m.addSectionHeader("WHERE THE MIDI KEYBOARD PLAYS");
+    int t = h.midiTo.load();
+    m.addItem(1, juce::String::fromUTF8("Follow the screen (AUTO)  ·  drums on DRUMS, a track on STUDIO, else the instrument"), true, t == AudioHost::DestAuto);
+    m.addItem(2, "Always the instrument: " + h.rack.nowName(), true, t == AudioHost::DestSynth);
+    m.addItem(3, "Always the DRUM MACHINE (its pads)", true, t == AudioHost::DestDrums);
+    m.addItem(4, juce::String::fromUTF8("Always STUDIO (the armed instrument track)"), true, t == AudioHost::DestStudio);
+    m.addSeparator();
+    if (learn) m.addItem(5, juce::String::fromUTF8("MIDI LEARN: a knob, fader or pad of yours → any control (⌘L)"));
+    m.addSeparator();
+    juce::StringArray names; for (auto& d : juce::MidiInput::getAvailableDevices()) names.add(d.name);
+    m.addSectionHeader("MIDI DEVICES (tick = listened to)");
+    for (int i = 0; i < names.size(); ++i) m.addItem(100 + i, names[i], true, !h.midiOff.contains(names[i]));
+    if (names.isEmpty()) m.addItem(99, "nothing plugged in", false);
+    juce::Component::SafePointer<juce::Component> sp(target);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(target).withTargetScreenArea(target->localAreaToGlobal(r)), [&h, names, sp, learn](int res) {
+        if (res == 5 && learn) { learn(); return; }
+        if (res >= 1 && res <= 4) { h.midiTo.store(res - 1); h.saveSetup(); }
+        else if (res >= 100 && res - 100 < names.size()) {
+            auto n = names[res - 100];
+            if (h.midiOff.contains(n)) h.midiOff.removeString(n); else h.midiOff.add(n);
+            h.scanMidi(); h.saveSetup(); }
+        if (sp) sp->repaint();
+    });
+}
+
 void pickBars(juce::Component* target, int now, int maxBars, bool free, std::function<void(int)> done) {
     juce::PopupMenu m;
     m.addSectionHeader("How many bars (up to " + juce::String(maxBars) + ")");
@@ -522,6 +549,27 @@ void TopBar::paint(juce::Graphics& g) {
         // ARCO, and where we are in small letters
         { auto f = Theme::font(16.0f, 2).withExtraKerningFactor(0.32f); g.setColour(Theme::txt()); g.setFont(f);
           g.drawText("ARCO", titleR.withHeight(titleR.getHeight() / 2 + 4).translated(0, 1), juce::Justification::bottomLeft); }
+        // 2.7: MIDI - a light that blinks with what the keyboard sends, and where it plays (tap: choose)
+        {
+            auto& H = shell.host;
+            if (midiCount < 0 || (juce::Time::getMillisecondCounter() / 1000) % 2 == 0) midiCount = juce::MidiInput::getAvailableDevices().size() + (juce::SystemStats::getEnvironmentVariable("ARCO_FAKE_MIDI", {}).isNotEmpty() ? 1 : 0);
+            int seen = H.midiSeen.load(); if (seen != midiSeenLast) { midiSeenLast = seen; midiFlashAt = juce::Time::getMillisecondCounter(); }
+            midiR = {};
+            if (midiCount > 0 && titleR.getWidth() > 150) {
+                auto f = Theme::font(16.0f, 2).withExtraKerningFactor(0.32f);
+                int x0 = titleR.getX() + (int) juce::GlyphArrangement::getStringWidth(f, "ARCO") + 14;
+                auto words = juce::String::fromUTF8("MIDI → ") + H.midiDestName().toUpperCase();
+                auto mf = Theme::mono(7.5f);
+                int w = juce::jmin(titleR.getRight() + 40 - x0, 22 + (int) juce::GlyphArrangement::getStringWidth(mf, words));
+                midiR = { x0, titleR.getY() + titleR.getHeight() / 2 - 15, w, 18 };
+                bool lit = juce::Time::getMillisecondCounter() - midiFlashAt < 140;
+                auto dot = juce::Rectangle<float>((float) midiR.getX() + 4, (float) midiR.getCentreY() - 3.5f, 7, 7);
+                g.setColour(lit ? Theme::green() : Theme::sub().withAlpha(0.45f)); g.fillEllipse(dot);
+                if (lit) { g.setColour(Theme::green().withAlpha(0.3f)); g.fillEllipse(dot.expanded(3)); }
+                g.setFont(mf); g.setColour(H.midiTo.load() == AudioHost::DestAuto ? Theme::sub() : Theme::ink(Theme::blue()));
+                g.drawText(words, midiR.withTrimmedLeft(16), juce::Justification::centredLeft, true);
+            }
+        }
         auto song = shell.host.songFolder.isDirectory() ? shell.host.songFolder.getFileName() : juce::String("new song");
         bool running = shell.host.devices.getCurrentAudioDevice() != nullptr;
         g.setFont(Theme::mono(8.0f)); g.setColour(running ? Theme::sub() : Theme::ink(Theme::amber()));
@@ -588,6 +636,7 @@ void TopBar::mouseDown(const juce::MouseEvent& e) {
     bpmDrag = false;
     if (bpmR.contains(e.getPosition())) { bpmDrag = true; bpmStart = (float) shell.tempo(); dragY = e.position.y; }
     else if (sigR.contains(e.getPosition())) shell.chooseMeter(this, sigR);      // 2.3: any time signature, from one clean card
+    else if (midiR.contains(e.getPosition())) midiMenu(this, midiR, shell.host, [this] { shell.canvas.setMidiLearn(true); });
     else if (titleR.contains(e.getPosition()) && shell.screen != Screen::Home) shell.canvas.showMenu();
 }
 void TopBar::mouseDrag(const juce::MouseEvent& e) {

@@ -20,8 +20,21 @@ AudioBox::AudioBox(Canvas& c, juce::LookAndFeel* laf) : cv(c) {
     auto* test = new Pill("TEST", [] { return Theme::sel(); }, 8.5f, 6.0f); kids.add(test); addAndMakeVisible(test);
     test->setBounds(440, 0, 70, 26);
     test->onClick = [this] { cv.host.testTone.store(48000); };
+    // 2.7: the buffer in one tap - small = you hear yourself sooner, big = more effects without crackles
+    struct Pre { const char* t; int b; };
+    static const Pre PR[4] = { { "Play live  ·  64", 64 }, { "Balanced  ·  128", 128 }, { "Many effects  ·  256", 256 }, { "Safe  ·  512", 512 } };
+    for (int i = 0; i < 4; ++i) {
+        auto* p = new Pill(U(PR[i].t), [this, i] { auto* d = cv.host.devices.getCurrentAudioDevice(); return d && d->getCurrentBufferSizeSamples() == PR[i].b ? Theme::blue() : Theme::btn(); }, 7.5f, 6.0f);
+        p->tint = true; kids.add(p); addAndMakeVisible(p);
+        p->setBounds(i * 130, 114, 124, 24);
+        p->onClick = [this, i] { setBuffer(PR[i].b); };
+        p->setTooltip(i == 0 ? "the shortest delay: for singing and playing through ARCO with headphones (needs a good sound card)"
+                    : i == 1 ? "short delay, safe on most Macs: the best start with a sound card"
+                    : i == 2 ? "for many effects, plug-ins and STUDIO tracks at once"
+                             : "if you hear crackles or clicks: more time for the computer, a longer delay");
+    }
     auto* rs = new Pill(U("↻ LOOK AGAIN"), [] { return Theme::btn(); }, 7.5f, 6.0f); kids.add(rs); addAndMakeVisible(rs);
-    rs->setBounds(0, 196, 100, 22);
+    rs->setBounds(0, 256, 100, 22);
     rs->onClick = [this] { if (auto* t = cv.host.devices.getCurrentDeviceTypeObject()) t->scanForDevices(); cv.host.scanMidi(); refresh(); };
     cv.host.devices.addChangeListener(this);
    #if JUCE_IOS
@@ -37,6 +50,10 @@ AudioBox::AudioBox(Canvas& c, juce::LookAndFeel* laf) : cv(c) {
    #endif
     refresh();
     startTimerHz(10);
+}
+void AudioBox::timerCallback() {
+    for (size_t c = 0; c < peaks.size(); ++c) { float p = cv.host.cardPeak[c].exchange(0.0f); peaks[c] = juce::jmax(p, peaks[c] * 0.8f); }
+    repaint();
 }
 AudioBox::~AudioBox() { cv.host.devices.removeChangeListener(this); for (auto* cb : { &out, &in, &rate, &buf }) cb->setLookAndFeel(nullptr); }
 
@@ -72,6 +89,16 @@ void AudioBox::refresh() {
     repaint();
 }
 
+void AudioBox::setBuffer(int b) {
+    auto* d = cv.host.devices.getCurrentAudioDevice();
+    if (d == nullptr) return;
+    auto av = d->getAvailableBufferSizes(); int best = b, bd = 1 << 30;
+    for (auto x : av) if (std::abs(x - b) < bd) { bd = std::abs(x - b); best = x; }      // the card's nearest size
+    auto s = cv.host.devices.getAudioDeviceSetup();
+    cv.host.openAudio(s.outputDeviceName, s.inputDeviceName, d->getCurrentSampleRate(), best);
+    refresh();
+}
+
 void AudioBox::apply() {
     int oi = out.getSelectedItemIndex(), ii = in.getSelectedItemIndex();
     if (oi < 0) return;
@@ -95,30 +122,58 @@ void AudioBox::paint(juce::Graphics& g) {
     L("INPUT", 0, 40, 100, 26, 8.5f, Theme::txt(), 2);
     L("SAMPLE RATE", 0, 80, 100, 26, 8.5f, Theme::txt(), 2);
     L("BUFFER", 260, 80, 70, 26, 8.5f, Theme::txt(), 2);
-    // input level
-    float lv = juce::jmin(1.0f, cv.engine().peak("live_in1") * 2.0f);
-    g.setColour(Theme::card2()); g.fillRoundedRectangle(440, 46, 70, 14, 4);
-    g.setColour(lv > 0.9f ? Theme::red() : Theme::green()); g.fillRoundedRectangle(440, 46, 70 * lv, 14, 4);
     auto* d = cv.host.devices.getCurrentAudioDevice();
+    // the input meter: the loudest of the card's inputs
+    { float lv = 0; for (auto& p : peaks) lv = juce::jmax(lv, p); lv = juce::jmin(1.0f, lv * 1.4f);
+      g.setColour(Theme::card2()); g.fillRoundedRectangle(440, 46, 70, 14, 4);
+      g.setColour(lv > 0.95f ? Theme::red() : Theme::green()); g.fillRoundedRectangle(440, 46, 70 * lv, 14, 4); }
+    L(U("BUFFER  ·  one tap (smaller = you hear yourself sooner; bigger = more effects without crackles)"), 0, 140, 520, 14, 7.0f, Theme::sub(), 1);
     juce::String st; juce::Colour sc = Theme::green();
     if (d != nullptr) {
         auto s = cv.host.devices.getAudioDeviceSetup();
-        st = U("✓ playing: ") + s.outputDeviceName + (s.inputDeviceName.isNotEmpty() ? U("  ·  listening: ") + s.inputDeviceName : juce::String("  ·  no input"))
-           + "\n" + juce::String((int) d->getCurrentSampleRate()) + juce::String::fromUTF8(" Hz  ·  ") + juce::String(d->getCurrentBufferSizeSamples()) + juce::String::fromUTF8(" samples  ·  ")
-           + juce::String(d->getActiveInputChannels().countNumberOfSetBits()) + " inputs, " + juce::String(d->getActiveOutputChannels().countNumberOfSetBits()) + juce::String::fromUTF8(" outputs  ·  delay about ")
-           + juce::String(juce::roundToInt((d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() + 2 * d->getCurrentBufferSizeSamples()) * 1000.0 / d->getCurrentSampleRate())) + " ms";
-    } else { st = "no sound card open - choose an OUTPUT above"; sc = Theme::amber(); }
-    L(st, 0, 118, 520, 36, 8.0f, sc, 1);
-    if (cv.host.audioMessage.isNotEmpty()) L(cv.host.audioMessage, 0, 154, 520, 38, 8.0f, Theme::amber(), 1);
-    juce::StringArray midi; for (auto& m : juce::MidiInput::getAvailableDevices()) midi.add(m.name);
-    L("MIDI: " + (midi.isEmpty() ? juce::String("nothing plugged in") : midi.joinIntoString(", ")), 110, 196, 410, 22, 7.5f, Theme::sub());
+        double sr = d->getCurrentSampleRate(); int b = d->getCurrentBufferSizeSamples();
+        int xr = d->getXRunCount();
+        if (xr >= 0 && xr != xrunsSeen) { if (xrunsSeen >= 0 && xr > xrunsSeen) xrunAt = juce::Time::getMillisecondCounter(); xrunsSeen = xr; }
+        double ms = cv.host.latencyMs();
+        st = U("✓ ") + s.outputDeviceName + (s.inputDeviceName.isNotEmpty() && s.inputDeviceName != s.outputDeviceName ? U("  +  ") + s.inputDeviceName : juce::String())
+           + U("  ·  ") + juce::String((int) sr) + U(" Hz  ·  ") + juce::String(b) + U(" samples (") + juce::String(b * 1000.0 / sr, 1) + U(" ms)  ·  ")
+           + juce::String(d->getActiveInputChannels().countNumberOfSetBits()) + " in / " + juce::String(d->getActiveOutputChannels().countNumberOfSetBits()) + " out";
+        L(st, 0, 160, 520, 16, 7.8f, sc, 1);
+        juce::String l2 = ms > 0 ? U("You hear what you play after about ") + juce::String(juce::roundToInt(ms)) + U(" ms  ·  your recordings are moved back by it (on time with the click)")
+                                 : U("the card does not say its delay - if recordings sound late, set LATENCY in Recording & tuner");
+        L(l2, 0, 176, 520, 16, 7.5f, ms > 25 ? Theme::amber() : Theme::sub());
+        float cpu = (float) cv.host.devices.getCpuUsage();
+        bool recent = juce::Time::getMillisecondCounter() - xrunAt < 4000;
+        juce::String l3 = U("COMPUTER ") + juce::String(juce::roundToInt(cpu * 100)) + "%" + (xr >= 0 ? U("  ·  crackles since it opened: ") + juce::String(xr) : juce::String())
+                        + (recent || cpu > 0.8f ? U("  ·  take a bigger buffer") : juce::String());
+        L(l3, 0, 192, 520, 16, 7.5f, recent || cpu > 0.8f ? Theme::amber() : Theme::sub());
+        // the card's inputs, one light each: where your microphone comes in; the LIVE strips that listen to it
+        int nIn = juce::jmin(16, d->getInputChannelNames().size());
+        if (nIn > 0) {
+            L("INPUTS", 0, 212, 60, 14, 7.0f, Theme::sub(), 1);
+            float w = juce::jmin(28.0f, 456.0f / (float) nIn);
+            for (int c = 0; c < nIn; ++c) {
+                auto r = juce::Rectangle<float>(62 + c * w, 212, w - 4, 28);
+                float lv = juce::jmin(1.0f, peaks[(size_t) c] * 1.4f);
+                g.setColour(Theme::card2()); g.fillRoundedRectangle(r.withHeight(8), 3);
+                g.setColour(lv > 0.95f ? Theme::red() : Theme::green().withAlpha(0.35f + 0.65f * lv)); g.fillRoundedRectangle(r.withHeight(8).withWidth(juce::jmax(0.0f, r.getWidth() * lv)), 3);
+                juce::String who; for (int j = 0; j < cv.host.nLive; ++j) if (cv.host.inputCh[j] == c + 1) who << "L" << (j + 1);
+                g.setFont(Theme::mono(6.5f)); g.setColour(who.isNotEmpty() ? Theme::ink(Theme::strip(0)) : Theme::sub());
+                g.drawText(juce::String(c + 1) + (who.isNotEmpty() ? " " + who : juce::String()), r.withTrimmedTop(10), juce::Justification::centredLeft, false);
+            }
+        }
+    } else { st = "no sound card open - choose an OUTPUT above"; sc = Theme::amber(); L(st, 0, 160, 520, 16, 8.0f, sc, 1); }
+    if (cv.host.audioMessage.isNotEmpty()) L(cv.host.audioMessage, 0, 236, 520, 18, 7.5f, Theme::amber(), 1);
+    juce::StringArray midi; for (auto& m : juce::MidiInput::getAvailableDevices()) midi.add(m.name + (cv.host.midiOff.contains(m.name) ? " (off)" : ""));
+    L(U("MIDI: ") + (midi.isEmpty() ? juce::String("nothing plugged in") : midi.joinIntoString(", ")) + U("  ·  plays into: ") + cv.host.midiDestName()
+      + U("  (tap MIDI on the top bar to choose)"), 270, 252, 250, 30, 7.0f, Theme::sub());
    #if JUCE_IOS
     L(U("iPad: INPUT chooses the microphone (built-in, a cable or USB interface, a Bluetooth headset). The round button sends the sound to Bluetooth / AirPlay / a cable; SPEAKER forces the iPad's own. "
-        "Bluetooth has a big delay - fine for listening, not for playing along."), 0, 226, 520, 40, 7.5f, Theme::sub());
+        "Bluetooth has a big delay - fine for listening, not for playing along."), 0, 284, 520, 40, 7.5f, Theme::sub());
     return;
    #endif
-    L(U("Headphones on a Mac: choose them (or your sound card) as OUTPUT here. TEST plays a soft A on outputs 1-2 and in the headphones. "
-        "Bluetooth headphones have a big delay - fine for listening, not for playing along."), 0, 226, 520, 40, 7.5f, Theme::sub());
+    L(U("A sound card (Focusrite, RME, MOTU, Universal Audio …): install its driver, plug it in, choose it as OUTPUT and INPUT - every input opens; "
+        "Live inputs says which one each LIVE strip listens to. Bluetooth headphones have a big delay: fine for listening, not for playing along."), 0, 284, 520, 40, 7.5f, Theme::sub());
 }
 
 // ================================================================== LOOK & EFFECTS
@@ -221,7 +276,7 @@ SetupPanel::SetupPanel(Canvas& c) : cv(c) {
     styleLaf();
     audio = std::make_unique<AudioBox>(cv, laf.get());
     addAndMakeVisible(*audio);
-    audio->setBounds(box.getX() + 24, box.getY() + 98, 520, 300);
+    audio->setBounds(box.getX() + 24, box.getY() + 98, 520, 330);
    #if ! JUCE_IOS
     auto* up = add<Pill>({ 1140 - 220, 16, 108, 26 }, U("⟳ UPDATE"), [] { return Theme::c(Theme::rgb(0.20f, 0.36f, 0.60f)); }, 8.5f, 7.0f);
     up->onClick = [this] { if (updater.key().isEmpty()) askKey({}); else startUpdateCheck(); };
@@ -241,7 +296,7 @@ SetupPanel::SetupPanel(Canvas& c) : cv(c) {
         if (m.contains("key")) askKey(m);
     };
    #endif
-    auto* rs = add<Pill>({ 24, 398, 200, 26 }, U("↻ Restart the sound"), [] { return Theme::btn(); }, 8.5f, 8.0f);
+    auto* rs = add<Pill>({ 24 + 106, 98 + 255, 150, 23 }, U("↻ Restart the sound"), [] { return Theme::btn(); }, 7.5f, 6.0f);
     rs->onClick = [this] { cv.host.restartSound(); repaint(); };
     rs->setTooltip("if the sound stopped (another app, a call): the sound card is opened again");
     // the sections, as a list on the left
@@ -292,7 +347,8 @@ SetupPanel::SetupPanel(Canvas& c) : cv(c) {
     add<Knob>({ 674, 330, 36, 36 }, [&m] { return m.get("mv_blur"); }, [&m](double v) { m.set("mv_blur", v); }, 0, 100, 30, [] { return Theme::fx("orb"); });
     add<Knob>({ 748, 330, 36, 36 }, [&m] { return m.get("room_vol"); }, [&m](double v) { m.set("room_vol", v); }, 0, 100, 100, [] { return Theme::txt(); });
     // ---- timing, practice, tuner, guard
-    vb({ 690, 482, 50, 24 }, [&m] { return m.get("lat"); }, [&m](double v) { m.set("lat", v); }, 0, 250, [] { return Theme::amber(); });
+    { auto* lb = add<ValueBox>(juce::Rectangle<int>(690, 482, 50, 24), [&h] { return h.latencyFixMs; }, [&h](double v) { h.latencyFixMs = v; h.applyLatency(); }, -50, 50, 0, [] { return Theme::amber(); });
+      lb->fsize = 12.0f; }      // 2.7: the card's delay is measured; this is only your correction
     add<Knob>({ 600, 530, 36, 36 }, [&m] { return m.get("prac"); }, [&m](double v) { m.set("prac", v); }, 50, 100, 100, [] { return Theme::amber(); });
     vb({ 760, 538, 54, 24 }, [&m] { return m.get("a4"); }, [&m](double v) { m.set("a4", v); }, 415, 466, [] { return Theme::amber(); });
     auto* gd = add<Pill>({ 900, 540, 22, 20 }, "", [&m] { return m.get("guard") > 0.5 ? Theme::green() : Theme::card2(); }, 8.0f, 5.0f);
@@ -400,7 +456,7 @@ void SetupPanel::visibilityChanged() {
     wifi.setColour(juce::TextEditor::backgroundColourId, Theme::card2()); wifi.setColour(juce::TextEditor::textColourId, Theme::txt());
     wifi.setColour(juce::TextEditor::outlineColourId, Theme::card2()); wifi.setColour(juce::TextEditor::focusedOutlineColourId, Theme::green());
     wifi.applyColourToAllText(Theme::txt());
-    if (isVisible()) { phones.setLookAndFeel(nullptr); audio = nullptr; styleLaf(); audio = std::make_unique<AudioBox>(cv, laf.get()); addAndMakeVisible(*audio); audio->setBounds(box.getX() + 24, box.getY() + 98, 520, 300); phones.setLookAndFeel(laf.get()); phones.setSelectedItemIndex(cv.host.phonesPair, juce::dontSendNotification);
+    if (isVisible()) { phones.setLookAndFeel(nullptr); audio = nullptr; styleLaf(); audio = std::make_unique<AudioBox>(cv, laf.get()); addAndMakeVisible(*audio); audio->setBounds(box.getX() + 24, box.getY() + 98, 520, 330); phones.setLookAndFeel(laf.get()); phones.setSelectedItemIndex(cv.host.phonesPair, juce::dontSendNotification);
                        classify(); showSection(section); }
 }
 
@@ -447,7 +503,7 @@ void SetupPanel::paint(juce::Graphics& g) {
     L("The map, single speaker positions and the routing grid come in the ROOM window (full version).", 830, 332, 280, 8.0f, Theme::sub());
     head(U("RECORDING · PRACTICE · TUNER"), "", 600, 440, 520);
     L("LATENCY", 600, 484, 80, 8.5f, Theme::txt(), 2);
-    L("ms - if what you record sounds late against the click, raise it (start with 10)", 750, 480, 360, 8.0f, Theme::sub());
+    L(U("ms on top of the card's own ") + juce::String(juce::roundToInt(cv.host.latencyMs() - cv.host.latencyFixMs)) + U(" ms (measured)  ·  recordings late against the click: raise it; early: lower it"), 750, 480, 370, 8.0f, Theme::sub());
     lab(g, "PRACTICE %", { X + 580, Y + 568, 76, 14 }, 7.5f, Theme::sub(), 0, juce::Justification::centred);
     L("A4 =", 724, 540, 40, 9.0f, Theme::txt(), 2); L("Hz", 818, 540, 30, 9.0f, Theme::sub());
     L("feedback guard", 928, 541, 140, 9.0f, Theme::txt());

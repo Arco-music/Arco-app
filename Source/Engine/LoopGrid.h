@@ -35,6 +35,9 @@ public:
     int maxBars(double bpm, double bpb) const { return juce::jlimit(1, 64, (int) std::floor(takeSeconds() / (juce::jmax(1.0, bpb) * 60.0 / juce::jmax(20.0, bpm)) + 1e-6)); }
     std::atomic<int> recBars { 2 };                   // 0 = free: until the cell is tapped again
     std::atomic<bool> recStopAsked { false };
+    // the sound card's delay (input + output, in samples): what you play reaches ARCO this late, so a take is moved earlier by it
+    std::atomic<int> latency { 0 };
+    long tailLeft = 0, tailPos = 0;                   // after the last bar line: the last moments of the take still coming in
     std::atomic<int> quant { 0 };                     // 0 bar, 1 beat
     std::atomic<float> master { 0.8f };
     std::atomic<float> recProgressOut { 0 };
@@ -81,7 +84,20 @@ public:
                     int rr = recRow.load(); if (rr >= 0 && playing[rr].load() >= 0) { fadeRow(rr); playing[rr].store(-1); }
                 }
             }
-            if (recState.load() == 2) {
+            if (recState.load() == 2 && tailLeft > 0) {        // the take already plays; its last moments arrive now (the card's delay)
+                int rr = std::clamp(recRow.load(), 0, ROWS - 1), s = std::clamp(src[rr].load(), 0, NSrc - 1);
+                float xl = 0, xr = 0;
+                if (s < 4) { xl = xr = in[s] ? in[s][i] : 0.0f; }
+                else if (s >= SrcTrack1) { int k = 10 + (s - SrcTrack1); xl = xr = in[k] ? in[k][i] : 0.0f; }
+                else { int k = 4 + (s - 4) * 2; xl = in[k] ? in[k][i] : 0.0f; xr = in[k + 1] ? in[k + 1][i] : xl; }
+                if (tailPos < recClip.len) { recClip.l[(size_t) tailPos] = xl; recClip.r[(size_t) tailPos] = xr; ++tailPos; }
+                if (--tailLeft <= 0) {
+                    long f = std::min<long>(recClip.len / 4, (long) (0.003 * sr));
+                    for (long k = 0; k < f; ++k) { float g = (float) k / (float) f; recClip.l[(size_t) (recClip.len - 1 - k)] *= g; recClip.r[(size_t) (recClip.len - 1 - k)] *= g; }
+                    recState.store(3);
+                }
+            }
+            else if (recState.load() == 2) {
                 int rr = std::clamp(recRow.load(), 0, ROWS - 1), s = std::clamp(src[rr].load(), 0, NSrc - 1);
                 float xl = 0, xr = 0;
                 if (s < 4) { xl = xr = in[s] ? in[s][i] : 0.0f; }
@@ -94,14 +110,22 @@ public:
                 recProgressOut.store(bars > 0 ? (float) (el / want) : (float) std::fmod(el / bar, 1.0));
                 if (el >= want - 1e-9 || recClip.len >= (long) recClip.l.size()) {
                     recClip.beats = std::max(bar, std::round(el / bar) * bar); recBeatsOut.store(recClip.beats);
+                    // the card's delay: the take is moved earlier by it (what was played on the bar line is at the loop's start);
+                    // its last moments still come in while it already plays from its start
+                    long lat = s < 4 ? std::min<long>(std::max(0, latency.load()), recClip.len / 4) : 0;     // only a microphone / instrument comes in late
+                    if (lat > 0) {
+                        std::memmove(recClip.l.data(), recClip.l.data() + lat, sizeof(float) * (size_t) (recClip.len - lat));
+                        std::memmove(recClip.r.data(), recClip.r.data() + lat, sizeof(float) * (size_t) (recClip.len - lat));
+                        tailPos = recClip.len - lat; tailLeft = lat;
+                    }
                     // short fades at the ends: a seamless loop
                     long f = std::min<long>(recClip.len / 4, (long) (0.003 * sr));
                     for (long k = 0; k < f; ++k) { float g = (float) k / (float) f; recClip.l[(size_t) k] *= g; recClip.r[(size_t) k] *= g;
-                                                   recClip.l[(size_t) (recClip.len - 1 - k)] *= g; recClip.r[(size_t) (recClip.len - 1 - k)] *= g; }
+                                                   if (lat == 0) { recClip.l[(size_t) (recClip.len - 1 - k)] *= g; recClip.r[(size_t) (recClip.len - 1 - k)] *= g; } }
                     int c = recCol.load();
                     cell[rr][c].store(&recClip);
                     playing[rr].store(c); start[rr] = recStart + recClip.beats;          // it plays on, from its start
-                    recState.store(3);
+                    if (lat == 0) recState.store(3);
                 }
             }
             // play

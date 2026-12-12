@@ -24,8 +24,10 @@ public:
     void refresh();
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { refresh(); }
-    void timerCallback() override { repaint(); }
+    void timerCallback() override;
     void apply();
+    void setBuffer(int b);
+    std::array<float, 16> peaks {}; int xrunsSeen = -1; juce::uint32 xrunAt = 0;
     Canvas& cv;
     juce::ComboBox out, in, rate, buf;
     juce::OwnedArray<juce::Component> kids;

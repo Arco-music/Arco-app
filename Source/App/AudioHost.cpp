@@ -186,9 +186,25 @@ juce::File AudioHost::setupFile() const {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("ARCO").getChildFile("setup.json");
 }
 
+// the delay from what you play to what ARCO records, against what you hear (samples): the card's input + output latency
+// (on a Mac CoreAudio's include the buffer) - at least the two buffers - plus your own correction in AUDIO & INPUTS
+long AudioHost::roundTrip(juce::AudioIODevice* d) const {
+    if (d == nullptr) return 0;
+    long b = d->getCurrentBufferSizeSamples();
+    long r = (long) d->getInputLatencyInSamples() + (long) d->getOutputLatencyInSamples();
+   #if JUCE_IOS
+    if (r > 0) r += 2 * b;                     // iOS gives the converters' delay only: the two buffers come on top
+   #else
+    juce::ignoreUnused(b);                     // CoreAudio's numbers already hold the buffer (and the safety offsets)
+   #endif
+    return juce::jmax(0L, r + (long) std::lround(latencyFixMs * d->getCurrentSampleRate() / 1000.0));
+}
+
 void AudioHost::audioDeviceAboutToStart(juce::AudioIODevice* d) {
     double r = d->getCurrentSampleRate();
-    studio.recordLatency = d->getInputLatencyInSamples() + d->getOutputLatencyInSamples();
+    studio.recordLatency = roundTrip(d);
+    engine.loopGrid.latency.store((int) studio.recordLatency);
+    juce::MessageManager::callAsync([this] { applyLatency(); });      // the station's tracks too (their "lat", in ms)
     for (auto& b : phoneBuf) b.assign((size_t) juce::jmax(8192, d->getCurrentBufferSizeSamples() * 2), 0.0f);
     mixTapL.assign((size_t) juce::jmax(8192, d->getCurrentBufferSizeSamples() * 2), 0.0f); mixTapR = mixTapL;
     if (r != lastRate) {                     // a new sample rate: the engine starts again (loops are kept only at the same rate)
@@ -215,6 +231,9 @@ void AudioHost::handleAsyncUpdate() {
 void AudioHost::audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut, int n,
                                                  const juce::AudioIODeviceCallbackContext&) {
     callbacks.fetch_add(1, std::memory_order_relaxed);
+    for (int c = 0; c < juce::jmin(numIn, (int) cardPeak.size()); ++c)            // every input of the card, for AUDIO & INPUTS' meters
+        if (in[c] != nullptr) { auto r = juce::FloatVectorOperations::findMinAndMax(in[c], n); float p = juce::jmax(-r.getStart(), r.getEnd());
+                                if (p > cardPeak[(size_t) c].load(std::memory_order_relaxed)) cardPeak[(size_t) c].store(p, std::memory_order_relaxed); }
     if (micMode.load()) {                        // this device is a phone for a station: only send the microphone
         if (numIn > 0 && in[0] != nullptr) phoneLink.push(in[0], n, lastRate > 0 ? lastRate : 48000.0);
         for (int c = 0; c < numOut; ++c) if (out[c]) juce::FloatVectorOperations::clear(out[c], n);
@@ -303,8 +322,29 @@ bool AudioHost::isPedalCC(int cc, int ch) const {
     return false;
 }
 
-void AudioHost::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& m) {
+bool AudioHost::studioHasInstrument() const {
+    for (auto& L : studio.song.lanes) if (L.kind == LaneInstrument) return true;
+    return false;
+}
+juce::String AudioHost::midiDestName() const {
+    switch (midiDestNow()) {
+        case DestDrums: return "DRUM MACHINE";
+        case DestPatch: return "FLUXO";
+        case DestStudio: {
+            int li = -1; for (int i = 0; i < (int) studio.song.lanes.size(); ++i) if (studio.song.lanes[(size_t) i].kind == LaneInstrument && (li < 0 || studio.song.lanes[(size_t) i].arm)) li = i;
+            return li >= 0 ? juce::String::fromUTF8("STUDIO · ") + studio.song.lanes[(size_t) li].name : juce::String("STUDIO");
+        }
+        default: return rack.nowName();
+    }
+}
+
+void AudioHost::handleIncomingMidiMessage(juce::MidiInput* src, const juce::MidiMessage& m) {
     int type = 0, num = 0, ch = m.getChannel();
+    if (src != nullptr && midiOff.contains(src->getName())) return;      // a device you switched off in AUDIO & INPUTS
+    if (!m.isActiveSense() && !m.isMidiClock()) midiSeen.fetch_add(1);
+    // a PLUG-IN instrument hears everything else the keyboard sends: pitch bend, the wheels and knobs, pressure
+    if (m.isPitchWheel() || m.isChannelPressure() || m.isAftertouch() || (m.isController() && m.getControllerNumber() != 64))
+        if (midiDestNow() == DestSynth) rack.midiRaw(m);
     if (patcher && !m.isNoteOnOrOff()) patcher->midiIn(m);
     if (fluxo && !m.isNoteOnOrOff()) fluxo->midiIn(m);      // the PATCHER hears every knob and wheel (the notes come through the keys)
     // ---- MIDI learn and the learned controls come first
@@ -407,9 +447,11 @@ void AudioHost::recordDrumsOn(int track) {
     status = "TRACK " + juce::String(track) + U(" records the DRUM MACHINE (through LIVE ") + juce::String(drumsInto + 1) + ")";
 }
 
-void AudioHost::scanMidi() {                     // every MIDI keyboard / pedal that is plugged in is listened to
-    for (auto& d : juce::MidiInput::getAvailableDevices())
-        if (!devices.isMidiInputDeviceEnabled(d.identifier)) devices.setMidiInputDeviceEnabled(d.identifier, true);
+void AudioHost::scanMidi() {                     // every MIDI keyboard / pedal that is plugged in is listened to (unless you switched it off)
+    for (auto& d : juce::MidiInput::getAvailableDevices()) {
+        bool want = !midiOff.contains(d.name);
+        if (devices.isMidiInputDeviceEnabled(d.identifier) != want) devices.setMidiInputDeviceEnabled(d.identifier, want);
+    }
 }
 
 void AudioHost::applyRouting() {
@@ -802,6 +844,9 @@ void AudioHost::saveSetup() {
     juce::Array<juce::var> ic; for (int i = 0; i < 4; ++i) ic.add(inputCh[i]);
     o->setProperty("inputs", ic);
     o->setProperty("phonesPair", phonesPair);
+    o->setProperty("midiTo", midiTo.load());
+    o->setProperty("latencyFix", latencyFixMs);
+    { juce::Array<juce::var> mo; for (auto& n : midiOff) mo.add(n); o->setProperty("midiOff", mo); }
    #if JUCE_IOS
     o->setProperty("iosInput", ios::chosenInput());
     o->setProperty("iosSpeaker", ios::speakerForced());
@@ -845,6 +890,9 @@ void AudioHost::loadSetup(bool openDevice) {
         if ((bool) v.getProperty("iosSpeaker", false)) ios::forceSpeaker(true);
        #endif
         listenVol.store((float) v.getProperty("listenVol", 0.8));
+        midiTo.store(juce::jlimit(0, 3, (int) v.getProperty("midiTo", 0)));
+        latencyFixMs = juce::jlimit(-50.0, 50.0, (double) v.getProperty("latencyFix", 0.0));
+        midiOff.clear(); if (auto* mo = v["midiOff"].getArray()) for (auto& n : *mo) midiOff.add(n.toString());
         speakerLayout = (int) v.getProperty("layout", 0);
         { int d = Theme::paletteByName(v.getProperty("lastDark", "Noir").toString()); Theme::lastDark() = Theme::palettes()[(size_t) d].light ? 4 : d; }
         { int l = Theme::paletteByName(v.getProperty("lastLight", "Light").toString()); Theme::lastLight() = Theme::palettes()[(size_t) l].light ? l : 2; }

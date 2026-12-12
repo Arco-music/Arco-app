@@ -108,12 +108,38 @@ public:
     void fluxoKeep();                                 // what the blocks' things keep (a slider, the steps) into fluxDoc
     struct PatcherPump : juce::Timer { AudioHost& h; explicit PatcherPump(AudioHost& x) : h(x) {} void timerCallback() override { if (h.patcher) h.patcher->poll(); if (h.fluxo) h.fluxo->poll(); } };
     PatcherPump patcherPump { *this };
+    // 2.7: a MIDI keyboard plugged in while ARCO runs is heard at once (and one pulled out is let go)
+    struct MidiWatch : juce::Timer { AudioHost& h; int last = -1; explicit MidiWatch(AudioHost& x) : h(x) { startTimer(1500); }
+        void timerCallback() override { auto n = juce::MidiInput::getAvailableDevices(); int sig = n.size(); for (auto& d : n) sig = sig * 31 + d.identifier.hashCode();
+                                        if (sig != last) { last = sig; h.scanMidi(); if (h.onMidiDevices) h.onMidiDevices(); } } };
+    MidiWatch midiWatch { *this };
+    std::function<void()> onMidiDevices;
+    // 2.7: where the keys (a MIDI keyboard, the screen's, the computer's) play: AUTO follows the screen you are on
+    enum MidiDest { DestAuto = 0, DestSynth, DestDrums, DestStudio, DestPatch };
+    std::atomic<int> midiTo { DestAuto };
+    std::atomic<int> midiSeen { 0 };                  // goes up with every message from a MIDI keyboard (the light that blinks)
+    juce::StringArray midiOff;                        // MIDI devices you switched off (their names), saved with the setup
+    int midiDestNow() const {
+        if (patcherKeys.load() || fluxoKeys.load()) return DestPatch;
+        int t = midiTo.load();
+        if (t == DestDrums) return DestDrums;
+        if (t == DestSynth) return DestSynth;
+        if (t == DestStudio) return studioHasInstrument() ? DestStudio : DestSynth;
+        if (drumKeys.load()) return DestDrums;
+        if (studioKeys.load()) return DestStudio;
+        return DestSynth;
+    }
+    bool studioHasInstrument() const;
+    juce::String midiDestName() const;               // "SYNTH", "DRUM MACHINE", "STUDIO · Track 2 (piano)" ...
+    std::set<int> heldStudio;                         // notes that went to STUDIO (their release goes there too)
+    std::set<int> heldDrums;
     void handleNoteOn(juce::MidiKeyboardState*, int, int note, float vel) override {
         if (patcher) patcher->midiIn(juce::MidiMessage::noteOn(1, note, vel));
         if (fluxo) fluxo->midiIn(juce::MidiMessage::noteOn(1, note, vel));
-        if (patcherKeys.load() || fluxoKeys.load()) return;
-        if (drumKeys.load()) { int p = DrumKits::padForNote(note); if (p < 0) p = ((note % 12) + 12) % 12; engine.drumMachine.play(p, vel); return; }
-        if (studioKeys.load()) { studio.midiNote(note, vel, true); return; }
+        int d = midiDestNow();
+        if (d == DestPatch) return;
+        if (d == DestDrums) { heldDrums.insert(note); int p = DrumKits::padForNote(note); if (p < 0) p = ((note % 12) + 12) % 12; engine.drumMachine.play(p, vel); return; }
+        if (d == DestStudio) { heldStudio.insert(note); studio.midiNote(note, vel, true); return; }
         if (latch) {                                    // HOLD: a touch turns a note on, the next touch turns it off
             if (latched.count(note)) { latched.erase(note); playOff(note); } else { latched.insert(note); playOn(note, vel); }
             return; }
@@ -121,9 +147,9 @@ public:
     void handleNoteOff(juce::MidiKeyboardState*, int, int note, float) override {
         if (patcher) patcher->midiIn(juce::MidiMessage::noteOff(1, note));
         if (fluxo) fluxo->midiIn(juce::MidiMessage::noteOff(1, note));
+        if (heldDrums.erase(note)) return;
+        if (heldStudio.erase(note)) { studio.midiNote(note, 0, false); return; }    // released where it was played, even if the screen changed
         if (patcherKeys.load() || fluxoKeys.load()) return;
-        if (drumKeys.load()) return;
-        if (studioKeys.load()) { studio.midiNote(note, 0, false); return; }
         if (latch) return;
         playOff(note); }
     void playOn(int note, float vel) { if (rack.takesNotes()) { synthNeedsStrip(); rack.noteOn(note, vel); } else synth.noteOn(note, vel); }
@@ -219,6 +245,14 @@ public:
     void audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut, int n,
                                           const juce::AudioIODeviceCallbackContext&) override;
     void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
+    long roundTrip(juce::AudioIODevice* d) const;
+    double latencyFixMs = 0;                          // your own correction of the recording delay (AUDIO & INPUTS), saved with the setup
+    void applyLatency() {
+        auto* d = devices.getCurrentAudioDevice(); studio.recordLatency = roundTrip(d); engine.loopGrid.latency.store((int) studio.recordLatency);
+        if (d != nullptr && d->getCurrentSampleRate() > 0) model.set("lat", juce::jlimit(0.0, 250.0, studio.recordLatency * 1000.0 / d->getCurrentSampleRate()));
+    }
+    double latencyMs() const { auto* d = devices.getCurrentAudioDevice(); return d && d->getCurrentSampleRate() > 0 ? roundTrip(d) * 1000.0 / d->getCurrentSampleRate() : 0.0; }
+    std::array<std::atomic<float>, 16> cardPeak {};   // the loudest moment of each of the card's first 16 inputs since it was last read
     void audioDeviceStopped() override {}
     void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& m) override;
 
