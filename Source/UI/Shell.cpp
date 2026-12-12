@@ -552,7 +552,9 @@ void TopBar::paint(juce::Graphics& g) {
         // 2.7: MIDI - a light that blinks with what the keyboard sends, and where it plays (tap: choose)
         {
             auto& H = shell.host;
-            if (midiCount < 0 || (juce::Time::getMillisecondCounter() / 1000) % 2 == 0) midiCount = juce::MidiInput::getAvailableDevices().size() + (juce::SystemStats::getEnvironmentVariable("ARCO_FAKE_MIDI", {}).isNotEmpty() ? 1 : 0);
+            static const int fake = juce::SystemStats::getEnvironmentVariable("ARCO_FAKE_MIDI", {}).isNotEmpty() ? 1 : 0;
+            if (H.midiWatch.last != -1) midiCount = H.midiWatch.count.load() + fake;           // the watch looks every 2 s (never on every paint)
+            else if (midiCount < 0) midiCount = juce::MidiInput::getAvailableDevices().size() + fake;
             int seen = H.midiSeen.load(); if (seen != midiSeenLast) { midiSeenLast = seen; midiFlashAt = juce::Time::getMillisecondCounter(); }
             midiR = {};
             if (midiCount > 0 && titleR.getWidth() > 150) {

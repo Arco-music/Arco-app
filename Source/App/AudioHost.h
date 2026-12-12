@@ -109,8 +109,8 @@ public:
     struct PatcherPump : juce::Timer { AudioHost& h; explicit PatcherPump(AudioHost& x) : h(x) {} void timerCallback() override { if (h.patcher) h.patcher->poll(); if (h.fluxo) h.fluxo->poll(); } };
     PatcherPump patcherPump { *this };
     // 2.7: a MIDI keyboard plugged in while ARCO runs is heard at once (and one pulled out is let go)
-    struct MidiWatch : juce::Timer { AudioHost& h; int last = -1; explicit MidiWatch(AudioHost& x) : h(x) { startTimer(1500); }
-        void timerCallback() override { auto n = juce::MidiInput::getAvailableDevices(); int sig = n.size(); for (auto& d : n) sig = sig * 31 + d.identifier.hashCode();
+    struct MidiWatch : juce::Timer { AudioHost& h; int last = -1; std::atomic<int> count { 0 }; explicit MidiWatch(AudioHost& x) : h(x) { startTimer(2000); }
+        void timerCallback() override { auto n = juce::MidiInput::getAvailableDevices(); count.store(n.size()); int sig = n.size(); for (auto& d : n) sig = sig * 31 + d.identifier.hashCode();
                                         if (sig != last) { last = sig; h.scanMidi(); if (h.onMidiDevices) h.onMidiDevices(); } } };
     MidiWatch midiWatch { *this };
     std::function<void()> onMidiDevices;
