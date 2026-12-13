@@ -82,6 +82,7 @@ private:
     std::unique_ptr<AudioBox> audio;
     std::unique_ptr<ArcoLaf> laf;
     juce::ComboBox phones;
+    void fillPhones();
     juce::TextEditor wifi;
     std::unique_ptr<PhoneList> phoneList;
     Updater updater;

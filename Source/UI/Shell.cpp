@@ -681,6 +681,9 @@ HomeScreen::HomeScreen(AppShell& s) : shell(s) {
     mk("OPEN SONG", [this] { shell.canvas.doOpen(); });
     auto* homeSave = mk("SAVE", nullptr); homeSave->onClick = [this, homeSave] { shell.canvas.saveMenu(homeSave); };
     mk("SETUP", [this] { shell.show(Screen::Workstation); shell.canvas.openSetup(true); });
+   #if JUCE_IOS
+    mk(juce::String::fromUTF8("REMOTE ▸"), [this] { shell.canvas.openMic(true); });     // 2.7: this iPad controls the Mac (and is its microphone)
+   #endif
     mk("HELP", [this] { shell.show(Screen::Workstation); shell.canvas.command(cmdHelp); });
     startTimerHz(60);
 }

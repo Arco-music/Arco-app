@@ -1,4 +1,5 @@
 #pragma once
+#include "PhonesOut.h"
 // ARCO audio host: the sound card, the routing (live inputs, headphones, speakers), recording the show,
 // importing files, and saving / opening a song folder.
 #include <JuceHeader.h>
@@ -35,6 +36,13 @@ public:
     int nLive = 1;
     int inputCh[4] = { 1, 2, 3, 4 };        // 1-based interface inputs for LIVE 1-4
     int phonesPair = 0;                      // 0 = outputs 3-4, 1 = 5-6 ... 14 = 31-32, 15 = 1-2
+    // 2.7: the headphones on ANOTHER device (the Mac's own headphone socket, a second card): its name, empty = on the card
+    juce::String phonesDevice;
+    PhonesOut phonesOut;
+    std::vector<float> extL, extR;           // the headphone mix of one block, before it goes to that device
+    juce::String phonesDeviceError;
+    void openPhonesDevice();                 // (again) after the card opened or changed
+    juce::StringArray otherOutputs();        // the devices that could play the headphones (not the card itself)
     int speakerLayout = 0;                   // 0 ring, 1 front arc
     void applyRouting();
     void applySpeakers();
@@ -114,6 +122,7 @@ public:
                                         if (sig != last) { last = sig; h.scanMidi(); if (h.onMidiDevices) h.onMidiDevices(); } } };
     MidiWatch midiWatch { *this };
     std::function<void()> onMidiDevices;
+    std::function<void(int, int)> onLoopCell;          // LIVE LOOPS: a cell tapped from a phone / iPad remote
     // 2.7: where the keys (a MIDI keyboard, the screen's, the computer's) play: AUTO follows the screen you are on
     enum MidiDest { DestAuto = 0, DestSynth, DestDrums, DestStudio, DestPatch };
     std::atomic<int> midiTo { DestAuto };

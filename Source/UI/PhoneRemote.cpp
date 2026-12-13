@@ -174,8 +174,10 @@ void PhoneRemote::paint(juce::Graphics& g) {
     }
     // ---- the tabs
     auto tabs = area.removeFromBottom(52 * u);
-    const char* T[5] = { "PLAY", "MIX", "EFFECTS", "SYNTH", "AUDIO" };
-    for (int i = 0; i < 5; ++i) button(g, tabs.removeFromLeft(tabs.getWidth() / (5 - i)).reduced(2 * u, 6 * u), T[i], page == i ? Theme::sel() : Theme::card(), [this, i] { setPage(i); }, 8.5f, false);
+    const char* T[6] = { "PLAY", "LOOPS", "MIX", "EFFECTS", "SYNTH", "AUDIO" };
+    const int PG[6] = { 0, 5, 1, 2, 3, 4 };                // 2.7: LIVE LOOPS on its own page
+    for (int i = 0; i < 6; ++i) { int pg = PG[i];
+        button(g, tabs.removeFromLeft(tabs.getWidth() / (6 - i)).reduced(2 * u, 6 * u), T[i], page == pg ? Theme::sel() : Theme::card(), [this, pg] { setPage(pg); }, 8.0f, false); }
    #if JUCE_IOS
    #endif
     area.removeFromBottom(4 * u);
@@ -200,6 +202,7 @@ void PhoneRemote::paint(juce::Graphics& g) {
     auto inner = content.withHeight(5000).translated(0, -scroll);
     float used = 0;
     if (page == 0) drawPlay(g, inner);
+    else if (page == 5) drawLoops(g, inner);
     else if (page == 1) drawMix(g, inner);
     else if (page == 2) drawFx(g, inner);
     else drawSynth(g, content);
@@ -263,6 +266,51 @@ void PhoneRemote::drawPlay(juce::Graphics& g, juce::Rectangle<float> r) {
     button(g, bot.reduced(3 * u, 4 * u), "SAVE THE SONG", Theme::btn(), [this] { send("save"); }, 9.0f);
     auto status = st.inf("status");
     if (status.isNotEmpty()) text(g, status, r.removeFromTop(30 * u), 8.0f, Theme::sub(), 0, juce::Justification::centred);
+    scrollMax = juce::jmax(0.0f, (r.getY() + scroll - y0) - content.getHeight());
+}
+
+// ---------------------------------------------------------------- LOOPS: the LIVE LOOPS grid (2.7)
+void PhoneRemote::drawLoops(juce::Graphics& g, juce::Rectangle<float> r) {
+    float y0 = r.getY();
+    static const char* SRC[15] = { "LIVE 1", "LIVE 2", "LIVE 3", "LIVE 4", "DRUMS", "SYNTH", "PHRASE", "TRACK 1", "TRACK 2", "TRACK 3", "TRACK 4", "TRACK 5", "TRACK 6", "TRACK 7", "TRACK 8" };
+    auto grid = st.inf("grid"); auto srcs = juce::StringArray::fromTokens(st.inf("gridsrc"), ",", "");
+    if (grid.length() < 64) { text(g, U8("The station's ARCO is older: update it to see LIVE LOOPS here."), r.removeFromTop(40 * u), 9.0f, Theme::sub(), 0, juce::Justification::centred); return; }
+    auto at = [&](int rw, int c) { return (char) grid[rw * 8 + c]; };
+    // which rows and columns: every one in use, and one more to record into (at least 4 x 4)
+    int rows = 4, cols = 4;
+    for (int rw = 0; rw < 8; ++rw) for (int c = 0; c < 8; ++c) if (at(rw, c) != '.') { rows = juce::jmax(rows, juce::jmin(8, rw + 2)); cols = juce::jmax(cols, juce::jmin(8, c + 2)); }
+    // the top: tempo, the beat, STOP ALL
+    auto top = r.removeFromTop(40 * u);
+    double bpm = st.snap("smask") > 0 ? st.snap("ebpm") : st.par("bpm");
+    text(g, juce::String(bpm, 1) + " BPM", top.removeFromLeft(top.getWidth() * 0.32f), 12.0f, Theme::txt(), 2);
+    button(g, top.removeFromRight(top.getWidth() * 0.45f).reduced(2 * u, 4 * u), U8("■ STOP ALL"), Theme::btn(), [this] { send("stopall"); }, 9.0f);
+    text(g, "bar " + juce::String((int) st.snap("barno")) + U8(" · ") + juce::String((int) st.snap("beatno")), top, 9.0f, Theme::sub(), 1, juce::Justification::centred);
+    float labW = 64 * u, cw = (r.getWidth() - labW) / (float) cols, ch = juce::jmin(58 * u, juce::jmax(40 * u, cw));
+    // scenes: a whole column starts at the next line
+    auto sr = r.removeFromTop(34 * u); sr.removeFromLeft(labW);
+    for (int c = 0; c < cols; ++c) {
+        bool any = false; for (int rw = 0; rw < 8; ++rw) any = any || at(rw, c) != '.';
+        button(g, sr.removeFromLeft(cw).reduced(2 * u, 3 * u), U8("▶ ") + juce::String(c + 1), any ? Theme::btn() : Theme::card(), [this, c] { send("scene " + juce::String(c)); }, 8.0f);
+    }
+    r.removeFromTop(4 * u);
+    for (int rw = 0; rw < rows; ++rw) {
+        auto row = r.removeFromTop(ch);
+        auto lab = row.removeFromLeft(labW);
+        int si = rw < srcs.size() ? juce::jlimit(0, 14, srcs[rw].getIntValue()) : rw;
+        g.setColour(Theme::strip(rw % 8)); g.fillEllipse(lab.getX() + 2 * u, lab.getCentreY() - 4 * u, 8 * u, 8 * u);
+        text(g, SRC[si], lab.withTrimmedLeft(14 * u), 7.5f, Theme::txt(), 2);
+        for (int c = 0; c < cols; ++c) {
+            char k = at(rw, c);
+            auto cell = row.removeFromLeft(cw).reduced(2 * u);
+            juce::Colour col = k == 'P' ? Theme::green() : k == 'q' ? Theme::amber() : k == 's' ? Theme::amber() : k == 'R' || k == 'w' ? Theme::red()
+                             : k == 'o' ? Theme::strip(rw % 8).withMultipliedSaturation(0.6f) : Theme::card();
+            juce::String t = k == 'P' ? U8("■") : k == 'o' ? U8("▶") : k == 'q' ? U8("…") : k == 's' ? U8("■…") : k == 'R' ? U8("● REC") : k == 'w' ? U8("● …") : U8("●");
+            button(g, cell, t, col, [this, rw, c] { send("cell " + juce::String(rw) + " " + juce::String(c)); }, k == '.' ? 8.0f : 10.0f);
+        }
+    }
+    r.removeFromTop(8 * u);
+    text(g, U8("tap an empty cell: it records (from the line, the length chosen on the station) · a loop: it starts / stops at the line"),
+         r.removeFromTop(40 * u), 7.5f, Theme::sub(), 0, juce::Justification::centred);
     scrollMax = juce::jmax(0.0f, (r.getY() + scroll - y0) - content.getHeight());
 }
 

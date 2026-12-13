@@ -38,7 +38,7 @@ public:
 private:
     void timerCallback() override;
     AudioHost& host;
-    int page = 0;                                     // 0 PLAY, 1 MIX, 2 EFFECTS, 3 SYNTH, 4 AUDIO
+    int page = 0;                                     // 0 PLAY, 1 MIX, 2 EFFECTS, 3 SYNTH, 4 AUDIO, 5 LOOPS
     float scroll = 0, scrollMax = 0;
     int fxStrip = 0;                                  // whose sends the EFFECTS page shows
     juce::String openCard;                            // the effect shown open
@@ -55,6 +55,7 @@ private:
     void setPar(const std::string& id, double v);
     void press(const juce::String& dest, const juce::String& name, int mul = 1, int add = 0) { send("press " + dest + " " + name + " " + juce::String(mul) + " " + juce::String(add)); }
     void drawPlay(juce::Graphics& g, juce::Rectangle<float> r);
+    void drawLoops(juce::Graphics& g, juce::Rectangle<float> r);
     void drawMix(juce::Graphics& g, juce::Rectangle<float> r);
     void drawFx(juce::Graphics& g, juce::Rectangle<float> r);
     void drawSynth(juce::Graphics& g, juce::Rectangle<float> r);

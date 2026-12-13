@@ -68,6 +68,7 @@ public:
     explicit LoopsView(AppShell& s);
     ~LoopsView() override;
     juce::Component* byIdComp(const juce::String& id);
+    void tapCell(int rw, int c);
     int maxBars();
     void paint(juce::Graphics& g) override;
     void resized() override;

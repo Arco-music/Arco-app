@@ -321,11 +321,13 @@ SetupPanel::SetupPanel(Canvas& c) : cv(c) {
            [&h, j](double v) { h.inputCh[j] = (int) v; h.applyRouting(); }, 1, 64, [j] { return Theme::strip(j); });
     // ---- headphones
     addAndMakeVisible(phones); phones.setLookAndFeel(laf.get());
-    juce::StringArray pairs { "3-4", "5-6", "7-8", "9-10", "11-12", "13-14", "15-16", "17-18", "19-20", "21-22", "23-24", "25-26", "27-28", "29-30", "31-32", "1-2 (same as speakers)" };
-    phones.addItemList(pairs, 1);
-    phones.setSelectedItemIndex(h.phonesPair, juce::dontSendNotification);
-    phones.onChange = [this] { cv.host.phonesPair = phones.getSelectedItemIndex(); cv.host.applyRouting(); repaint(); };
-    phones.setBounds(box.getX() + 680, box.getY() + 102, 180, 24);
+    fillPhones();
+    phones.onChange = [this] {
+        int id = phones.getSelectedId();
+        if (id >= 100) { cv.host.phonesDevice = phones.getItemText(phones.indexOfItemId(id)).fromFirstOccurrenceOf(U("Another device: "), false, false); }
+        else if (id >= 1) { cv.host.phonesDevice.clear(); cv.host.phonesPair = id - 1; }
+        cv.host.openPhonesDevice(); cv.host.saveSetup(); repaint(); };
+    phones.setBounds(box.getX() + 680, box.getY() + 102, 186, 24);
     const char* PH[5][2] = { { "ph_vol", "VOLUME" }, { "ph_main", "MAIN MIX" }, { "ph_cue", "CUE" }, { "ph_click", "CLICK" }, { "ph_pvw", "PREVIEW" } };
     for (int i = 0; i < 5; ++i) {
         std::string id = PH[i][0];
@@ -456,12 +458,27 @@ void SetupPanel::visibilityChanged() {
     wifi.setColour(juce::TextEditor::backgroundColourId, Theme::card2()); wifi.setColour(juce::TextEditor::textColourId, Theme::txt());
     wifi.setColour(juce::TextEditor::outlineColourId, Theme::card2()); wifi.setColour(juce::TextEditor::focusedOutlineColourId, Theme::green());
     wifi.applyColourToAllText(Theme::txt());
-    if (isVisible()) { phones.setLookAndFeel(nullptr); audio = nullptr; styleLaf(); audio = std::make_unique<AudioBox>(cv, laf.get()); addAndMakeVisible(*audio); audio->setBounds(box.getX() + 24, box.getY() + 98, 520, 330); phones.setLookAndFeel(laf.get()); phones.setSelectedItemIndex(cv.host.phonesPair, juce::dontSendNotification);
+    if (isVisible()) { phones.setLookAndFeel(nullptr); audio = nullptr; styleLaf(); audio = std::make_unique<AudioBox>(cv, laf.get()); addAndMakeVisible(*audio); audio->setBounds(box.getX() + 24, box.getY() + 98, 520, 330); phones.setLookAndFeel(laf.get()); fillPhones();
                        classify(); showSection(section); }
 }
 
 void SetupPanel::mouseDown(const juce::MouseEvent& e) {
     if (!box.contains(e.getPosition())) { cv.host.saveSetup(); cv.openSetup(false); }
+}
+
+// 2.7: where the headphones (the click, CUE, PREVIEW) play: two outputs of the sound card, or another device altogether
+void SetupPanel::fillPhones() {
+    phones.clear(juce::dontSendNotification);
+    const char* P[16] = { "3-4", "5-6", "7-8", "9-10", "11-12", "13-14", "15-16", "17-18", "19-20", "21-22", "23-24", "25-26", "27-28", "29-30", "31-32", "1-2 (with the speakers)" };
+    phones.addSectionHeading("THE SOUND CARD'S OUTPUTS");
+    for (int i = 0; i < 16; ++i) phones.addItem(U("Card ") + P[i], i + 1);
+    auto others = cv.host.otherOutputs();
+    if (!others.isEmpty()) { phones.addSeparator(); phones.addSectionHeading("ANOTHER DEVICE (its own headphone socket)");
+                             for (int i = 0; i < others.size(); ++i) phones.addItem(U("Another device: ") + others[i], 100 + i); }
+    int sel = cv.host.phonesPair + 1;
+    if (cv.host.phonesDevice.isNotEmpty()) { int k = others.indexOf(cv.host.phonesDevice); if (k >= 0) sel = 100 + k;
+                                             else { phones.addItem(U("Another device: ") + cv.host.phonesDevice + " (not plugged in)", 199); sel = 199; } }
+    phones.setSelectedId(sel, juce::dontSendNotification);
 }
 
 void SetupPanel::paint(juce::Graphics& g) {
@@ -491,8 +508,11 @@ void SetupPanel::paint(juce::Graphics& g) {
     for (int j = 0; j < 4; ++j) L("LIVE " + juce::String(j + 1) + " = input", 24 + (j % 2) * 220, 525 + (j / 2) * 34, 100, 8.5f, Theme::txt());
     L("LIVE 1 is the one LISTEN, TUNE, HALO and SHADOW follow.", 24, 600, 500, 8.0f, Theme::sub());
     head("HEADPHONES", "the click, CUE and PREVIEW are only here; the main mix too, as much as you want", 600, 58, 520);
-    L("OUTPUTS", 600, 104, 80, 8.5f, Theme::txt(), 2);
-    if (cv.host.phonesShared) L(U("only 2 outputs: the click and CUE play from 1-2 too"), 870, 101, 250, 8.0f, Theme::amber());
+    L("PLAY ON", 600, 104, 80, 8.5f, Theme::txt(), 2);
+    if (cv.host.phonesDeviceError.isNotEmpty()) L(cv.host.phonesDeviceError, 872, 98, 250, 7.5f, Theme::amber());
+    else if (cv.host.phonesOut.active()) L(U("✓ the click and CUE play on ") + cv.host.phonesOut.deviceName() + U(" - not on the card"), 872, 98, 250, 7.5f, Theme::green());
+    else if (cv.host.phonesShared) L(U("only 2 outputs: the click and CUE play from 1-2 too"), 872, 101, 250, 8.0f, Theme::amber());
+    else L(U("the card's PHONES socket usually plays outputs 3-4 (on small cards: 1-2, the same as the speakers)"), 872, 98, 250, 7.0f, Theme::sub());
     const char* PH[5] = { "VOLUME", "MAIN MIX", "CUE", "CLICK", "PREVIEW" };
     for (int i = 0; i < 5; ++i) lab(g, PH[i], { X + 586 + i * 74, Y + 180, 64, 14 }, 7.5f, Theme::sub(), 0, juce::Justification::centred);
     L("the click also goes to the speakers", 630, 207, 300, 8.5f, Theme::txt());

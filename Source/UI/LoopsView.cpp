@@ -42,10 +42,23 @@ LoopsView::LoopsView(AppShell& s) : shell(s) {
     auto* mv = add<KnobCell>("VOLUME", [this] { return lg().master.load() * 100.0; }, [this](double v) { lg().master.store((float) v / 100.0f); }, 0, 100, 80, [] { return Theme::txt(); }, nullptr);
     mv->setComponentID("lv:vol");
     startTimerHz(30);
+    shell.host.onLoopCell = [this](int r, int c) { tapCell(r, c); };
 }
 juce::Component* LoopsView::byIdComp(const juce::String& id) { for (auto* c : owned) if (c->getComponentID() == id) return c; return this; }
 int LoopsView::maxBars() { return lg().maxBars(shell.tempo(), juce::jmax(1.0, shell.host.model.get("beats"))); }
-LoopsView::~LoopsView() { pool.removeAllJobs(true, 4000); }
+// a tap on a cell, from a remote (a phone, an iPad): the same as a tap on the screen
+void LoopsView::tapCell(int rw, int c) {
+    auto& L = lg(); auto* clip = L.cell[rw][c].load();
+    bool same = L.recRow.load() == rw && L.recCol.load() == c;
+    if (L.recState.load() == 2 && same) { L.recStopAsked = true; return; }
+    if (clip == nullptr) {
+        if (L.recState.load() != 0) { if (same && L.recState.load() == 1) L.recState.store(0); return; }
+        L.record(rw, c); message = {}; repaint(); return;
+    }
+    if (L.playing[rw].load() == c && L.queued[rw].load() != -1) L.stopRow(rw); else L.launch(rw, c);
+    repaint();
+}
+LoopsView::~LoopsView() { shell.host.onLoopCell = nullptr; pool.removeAllJobs(true, 4000); }
 
 void LoopsView::resized() {
     int W = getWidth(), H = getHeight();

@@ -92,6 +92,11 @@ void AudioHost::phoneCommand(PhoneConn& c, const juce::String& line) {
         }
     }
     else if (w == "save") { if (songFolder.isDirectory()) saveSong(songFolder); else status = "save the song on the station first (it needs a name)"; }
+    // 2.7: LIVE LOOPS from the phone / iPad: a cell (record / start / stop, like a tap on it), a scene, everything stops
+    else if (w == "cell" && t.size() >= 3) { int r = t[1].getIntValue(), cc = t[2].getIntValue();
+        if (r >= 0 && r < LoopGrid::ROWS && cc >= 0 && cc < LoopGrid::COLS && onLoopCell) onLoopCell(r, cc); }
+    else if (w == "scene" && t.size() >= 2) { int cc = t[1].getIntValue(); if (cc >= 0 && cc < LoopGrid::COLS) engine.loopGrid.launchColumn(cc); }
+    else if (w == "stopall") engine.loopGrid.stopAll();
     else if (w == "card" && t.size() >= 3) { if (t[2] == "1") visibleCards.addIfNotAlreadyThere(t[1]); else visibleCards.removeString(t[1]); if (onCardsChanged) onCardsChanged(); saveSetup(); }
 }
 
@@ -164,6 +169,22 @@ void AudioHost::tickPhones() {
         info("status", status);
         info("palette", Theme::pal().name);
         for (int j = 1; j <= 4; ++j) info("phone" + std::to_string(j), phoneOnLive(j));
+        {   // LIVE LOOPS: one letter per cell (. empty, o a loop, P playing, s stops at the line, q starts at the line, w waits to record, R records)
+            auto& L = engine.loopGrid; juce::String gs, src;
+            int rs = L.recState.load(), rr = L.recRow.load(), rc = L.recCol.load();
+            for (int r = 0; r < LoopGrid::ROWS; ++r) {
+                for (int cc = 0; cc < LoopGrid::COLS; ++cc) {
+                    char k = L.cell[r][cc].load() != nullptr ? 'o' : '.';
+                    int pl = L.playing[r].load(), q = L.queued[r].load();
+                    if (k == 'o' && pl == cc) k = q == -1 ? 's' : 'P';
+                    else if (k == 'o' && q == cc) k = 'q';
+                    if (r == rr && cc == rc && (rs == 1 || rs == 2)) k = rs == 1 ? 'w' : 'R';
+                    gs << juce::String::charToString((juce::juce_wchar) k);
+                }
+                src << (r ? "," : "") << L.src[r].load();
+            }
+            info("grid", gs); info("gridsrc", src);
+        }
         if (out.isNotEmpty()) c->sendState(out);
     }
 }
@@ -207,6 +228,8 @@ void AudioHost::audioDeviceAboutToStart(juce::AudioIODevice* d) {
     juce::MessageManager::callAsync([this] { applyLatency(); });      // the station's tracks too (their "lat", in ms)
     for (auto& b : phoneBuf) b.assign((size_t) juce::jmax(8192, d->getCurrentBufferSizeSamples() * 2), 0.0f);
     mixTapL.assign((size_t) juce::jmax(8192, d->getCurrentBufferSizeSamples() * 2), 0.0f); mixTapR = mixTapL;
+    extL.assign(mixTapL.size(), 0.0f); extR = extL;
+    phonesOut.srcRate.store(r);
     if (r != lastRate) {                     // a new sample rate: the engine starts again (loops are kept only at the same rate)
         lastRate = r;
         engine.prepare(r);
@@ -225,7 +248,7 @@ void AudioHost::handleAsyncUpdate() {
     if (auto* d = devices.getCurrentAudioDevice()) if (d != rawDone) { rawDone = d; d->setAudioPreprocessingEnabled(false); ios::applyInput(); }
    #endif
     if (engineRestarted.exchange(false)) { model.sendAll(); applySpeakers(); setSynthInto(synthInto); }
-    applyRouting();
+    openPhonesDevice();          // (calls applyRouting)
 }
 
 void AudioHost::audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut, int n,
@@ -245,6 +268,14 @@ void AudioHost::audioDeviceIOCallbackWithContext(const float* const* in, int num
             else juce::FloatVectorOperations::addWithMultiply(out[0], R, v, n), juce::FloatVectorOperations::multiply(out[0], 0.5f, n);
         }
         return;
+    }
+    // 2.7: headphones on another device - the engine writes them into two more outputs, which go to that device
+    float* outX[66]; const int realOut = numOut;
+    bool ext = phonesOut.active() && numOut + 2 <= 66 && (int) extL.size() >= n;
+    if (ext) {
+        for (int c = 0; c < numOut; ++c) outX[c] = out[c];
+        outX[numOut] = extL.data(); outX[numOut + 1] = extR.data();
+        out = outX; numOut += 2;
     }
     {   // the phones playing as LIVE inputs
         const juce::ScopedTryLock sl(phones.audioLock);
@@ -301,6 +332,32 @@ void AudioHost::audioDeviceIOCallbackWithContext(const float* const* in, int num
         }
         testTone.store(juce::jmax(0, tt - n));
     }
+    if (ext) phonesOut.push(extL.data(), extR.data(), n);
+    juce::ignoreUnused(realOut);
+}
+
+juce::StringArray AudioHost::otherOutputs() {
+    juce::StringArray r;
+   #if ! JUCE_IOS
+    if (auto* t = devices.getCurrentDeviceTypeObject()) {
+        auto cur = devices.getAudioDeviceSetup().outputDeviceName;
+        for (auto& n : t->getDeviceNames(false)) if (n != cur) r.add(n);
+    }
+   #endif
+    return r;
+}
+
+void AudioHost::openPhonesDevice() {
+    phonesDeviceError.clear();
+   #if ! JUCE_IOS
+    auto cur = devices.getAudioDeviceSetup().outputDeviceName;
+    auto* d = devices.getCurrentAudioDevice();
+    if (phonesDevice.isEmpty() || phonesDevice == cur || d == nullptr) { if (phonesOut.active()) phonesOut.close(); applyRouting(); return; }
+    if (phonesOut.active() && phonesOut.deviceName() == phonesDevice) { applyRouting(); return; }
+    auto err = phonesOut.open(devices.getCurrentDeviceTypeObject(), phonesDevice, d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
+    if (err.isNotEmpty()) phonesDeviceError = phonesDevice + ": " + err;
+   #endif
+    applyRouting();
 }
 
 // ------------------------------------------------------------------ pedals and keys
@@ -469,6 +526,10 @@ void AudioHost::applyRouting() {
     int nOut = setup.outputChannels.countNumberOfSetBits();
     phonesShared = devices.getCurrentAudioDevice() != nullptr && pf + 1 >= nOut;
     if (phonesShared) pf = 0;                 // a laptop / 2-output card: headphones = outputs 1-2
+    if (phonesOut.active()) {                 // on another device: the two outputs after the card's own
+        pf = 0; if (auto* d = devices.getCurrentAudioDevice()) pf = d->getActiveOutputChannels().countNumberOfSetBits();   // (the callback's outputs are the open ones, in a row)
+        phonesShared = false;
+    }
     engine.phonesFirst.store(pf);
     if (synthInto > 0 && synthInto < nLive) synthNeedsStrip();      // that strip is an input now: the synth moves on
 }
@@ -844,6 +905,7 @@ void AudioHost::saveSetup() {
     juce::Array<juce::var> ic; for (int i = 0; i < 4; ++i) ic.add(inputCh[i]);
     o->setProperty("inputs", ic);
     o->setProperty("phonesPair", phonesPair);
+    o->setProperty("phonesDevice", phonesDevice);
     o->setProperty("midiTo", midiTo.load());
     o->setProperty("latencyFix", latencyFixMs);
     { juce::Array<juce::var> mo; for (auto& n : midiOff) mo.add(n); o->setProperty("midiOff", mo); }
@@ -884,7 +946,8 @@ void AudioHost::loadSetup(bool openDevice) {
         model.loadSetupState(v["params"]);
         nLive = juce::jlimit(1, 4, (int) v.getProperty("nLive", 1));
         if (auto* a = v["inputs"].getArray()) for (int i = 0; i < juce::jmin(4, a->size()); ++i) inputCh[i] = (int) (*a)[i];
-        phonesPair = v["phonesPair"].isVoid() ? 0 : juce::jlimit(0, 15, (int) v["phonesPair"]);   // (1.2 wrote it under "phones", overwritten by the phone list)
+        phonesPair = v["phonesPair"].isVoid() ? 0 : juce::jlimit(0, 15, (int) v["phonesPair"]);
+        phonesDevice = v.getProperty("phonesDevice", "").toString();   // (1.2 wrote it under "phones", overwritten by the phone list)
        #if JUCE_IOS
         ios::chooseInput(v.getProperty("iosInput", "auto").toString());
         if ((bool) v.getProperty("iosSpeaker", false)) ios::forceSpeaker(true);
