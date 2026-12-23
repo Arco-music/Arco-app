@@ -5,6 +5,7 @@
 #include "PhoneRemote.h"
 
 namespace arco {
+void guitarStyleForShot(Model& m, int v);   // (screenshots)
 
 class StripView;
 class MasterView;

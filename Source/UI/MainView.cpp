@@ -504,6 +504,27 @@ private:
 
 // ===================================================================== one effect card
 // 1.6: the new design - an on/off switch, the name (tap: presets), what it does, its value; big knobs; the signal line at the bottom
+// 2.7: GUITAR's styles - a tap sets the amp and the knobs (then turn them as you like)
+static const char* const GTR_STYLE[8] = { "Clean", "Crunch", "Blues", "Rock", "Metal", "Fuzz", "Jazz", "Ambient" };
+static const char* const GTR_SAYS[8] = {
+    "a clean amp, glassy and round: arpeggios, funk, pop",
+    "a warm amp pushed a little: classic rock rhythm",
+    "soft, uneven grit that follows how hard you play",
+    "a big valve amp turned up: riffs and power chords",
+    "tight high gain, the middle scooped: heavy riffs",
+    "an octave fuzz, clipped hard: wild solos",
+    "warm and dark, the tone rolled off: smooth lines",
+    "clean and bright, soft: for long notes with DELAY and SPACE" };
+void guitarStyleForShot(Model& m, int v);
+static void guitarStyle(Model& m, int v) {
+    //                       oct gain tone pick cab
+    static const double P[8][5] = { { 0, 18, 62, 45, 70 }, { 0, 45, 55, 40, 80 }, { 0, 55, 45, 35, 85 }, { 0, 70, 55, 40, 85 },
+                                    { 0, 88, 60, 50, 90 }, { 55, 85, 40, 20, 75 }, { 0, 12, 25, 30, 80 }, { 0, 25, 70, 20, 60 } };
+    v = juce::jlimit(0, 7, v);
+    m.set("gtr_style", v); m.set("gtr_oct", P[v][0]); m.set("gtr_gain", P[v][1]); m.set("gtr_tone", P[v][2]); m.set("gtr_pick", P[v][3]); m.set("gtr_cab", P[v][4]);
+}
+
+void guitarStyleForShot(Model& m, int v) { guitarStyle(m, v); }
 class CardView : public juce::Component {
 public:
     CardView(Canvas& cv, const CardDef& d) : c(cv), def(d) {
@@ -541,6 +562,13 @@ public:
         if (key == "fbk") pill("LET GO", [&m] { return m.get("fbk_stop") > 0.5 ? Theme::fx("fbk") : Theme::btn(); },
                                [&m] { m.set("fbk_stop", 1); juce::Timer::callAfterDelay(400, [&m] { m.set("fbk_stop", 0); }); }, "p:fbk_stop");
         if (key == "drm") pill("ON", [&m] { return m.get("drm_on") > 0.5 ? Theme::green() : Theme::btn(); }, [&m] { m.set("drm_on", m.get("drm_on") > 0.5 ? 0 : 1); }, "p:drm_on");
+        if (key == "gtr") {
+            for (int v = 0; v < 8; ++v) {
+                auto* p = new Pill(GTR_STYLE[v], [&m, v] { return (int) std::lround(m.get("gtr_style")) == v ? Theme::fx("gtr") : Theme::btn(); }, 7.5f, 6.0f);
+                p->tint = true; p->onClick = [this, &m, v] { guitarStyle(m, v); update(); };
+                p->setComponentID("gtr:style" + juce::String(v)); kids.add(p); addAndMakeVisible(p); stylePills.push_back(p);
+            }
+        }
         if (key == "shd") {
             auto nm = shadowNames();
             for (int v = 0; v < 12; ++v) {
@@ -581,7 +609,7 @@ public:
         if (p.empty() || m.def(p) == nullptr) { c.showMessage(U(def.name) + juce::String(" is not used on this strip")); return; }
         double v = m.get(p);
         if (v > 0.5) { lastOn[p] = v; m.set(p, 0); }
-        else m.set(p, lastOn.count(p) ? lastOn[p] : 50.0);
+        else m.set(p, lastOn.count(p) ? lastOn[p] : (key == "gtr" ? 100.0 : 50.0));
     }
     void resizedRow() {
         int w = getWidth(), h = getHeight();
@@ -599,6 +627,13 @@ public:
             right = gx - 20;
         }
         if (juce::String(def.key) == "drm") { drumR = { juce::jmax(0, right - 260), y + 6, 260, 40 }; right = drumR.getX() - 20; }
+        sayR = {};
+        if (!stylePills.empty()) {           // GUITAR: the styles on the header's right, what the style does beside the knobs
+            int x0 = toggleR.getRight() + 110, avail = presetR.getX() - 10 - x0;
+            int pw = juce::jlimit(40, 84, avail / 8 - 5);
+            for (int v = 0; v < 8; ++v) stylePills[(size_t) v]->setBounds(presetR.getX() - 10 - (8 - v) * (pw + 5), 3, pw, 28);
+            if (w > 700) { sayR = { right - 230, y + 2, 230, h - y - 4 }; right = sayR.getX() - 16; }
+        }
         if (eqg) { eqg->setBounds(0, 38, w, h - 38); return; }
         int n = (int) knobs.size(); if (n == 0) return;
         int ks = juce::jlimit(40, 64, h - y - 21);
@@ -622,6 +657,11 @@ public:
         if (badgePill) { bw = badgePill->getComponentID() == "p:fbk_stop" ? 64 : 56; badgePill->setBounds(w - P - bw, 15, bw, 26); }
         badgeR = { w - P - (bw ? bw + 6 : 0) - 96, 15, 96, 26 };
         int y = 50;
+        if (!stylePills.empty()) {
+            int pw = (w - 2 * P - 3 * 5) / 4;
+            for (int v = 0; v < 8; ++v) stylePills[(size_t) v]->setBounds(P + (v % 4) * (pw + 5), y + (v / 4) * 26, pw, 22);
+            y += 54;
+        }
         if (!shadowPills.empty()) {
             int pw = (w - 2 * P - 5 * 5) / 6;
             for (int v = 0; v < 12; ++v) shadowPills[(size_t) v]->setBounds(P + (v % 6) * (pw + 5), y + (v / 6) * 26, pw, 22);
@@ -777,7 +817,15 @@ public:
         auto descR = juce::Rectangle<int>(nameR.getRight() + 14, 2, badgeR.getX() - nameR.getRight() - 20, 30);
         auto df = Theme::softUI() ? Theme::mono(8.5f) : Theme::font(9.0f, 0);
         juce::String ds = U(def.desc); if (Theme::softUI()) ds = ds.toUpperCase();
+        if (!stylePills.empty()) descR.setRight(stylePills.front()->getX() - 10);
         if (descR.getWidth() > juce::GlyphArrangement::getStringWidth(df, ds) + 4) { g.setColour(Theme::sub()); g.setFont(df); g.drawText(ds, descR, juce::Justification::centredLeft); }
+        if (!sayR.isEmpty()) {
+            int v = juce::jlimit(0, 7, (int) std::lround(m.get("gtr_style")));
+            label(g, juce::String(GTR_STYLE[v]).toUpperCase(), sayR.withHeight(18), 9.5f, Theme::txt(), 2);
+            g.setColour(Theme::sub()); g.setFont(Theme::font(9.5f, 0));
+            g.drawFittedText(U(GTR_SAYS[v]) + (m.get("gtr_oct") > 1 ? U(" · OCTAVE: up to the guitar's range") : juce::String()),
+                             sayR.withTrimmedTop(20).withHeight(54), juce::Justification::topLeft, 3, 1.0f);
+        }
         auto bt = badgeText();
         if (bt.isNotEmpty()) mlabel(g, bt, badgeR, 8.5f, Theme::sub(), juce::Justification::centredRight);
         // presets
@@ -804,7 +852,8 @@ private:
     juce::OwnedArray<juce::Component> kids;
     struct L { juce::String text; juce::Rectangle<int> r; bool send; };
     std::vector<L> labels;
-    std::vector<Knob*> knobs; std::vector<Pill*> shadowPills;
+    std::vector<Knob*> knobs; std::vector<Pill*> shadowPills, stylePills;
+    juce::Rectangle<int> sayR;
     Knob* sendKnob = nullptr; Pill* badgePill = nullptr; MiniScope* scope = nullptr; EqGraph* eqg = nullptr;
     std::map<std::string, double> eqSaved;     // BAND EQ switched off: what it was
     juce::Rectangle<int> headerR, toggleR, nameR, badgeR, drumR, footR, presetR;
@@ -818,8 +867,9 @@ public:
     explicit FxMap(Canvas& cv) : c(cv) {}
     bool compact = false;      // 2.1: inside the effects panel - families on top, the effects below, no panel of its own
     SoftSpring famGlide;       // 2.3: the raised capsule slides to the open family
-    struct Hit { juce::Rectangle<int> r; int fam = -1, card = -1, act = 0; };   // act: 1 choose, 2 prev page, 3 next page
+    struct Hit { juce::Rectangle<int> r; int fam = -1, card = -1, act = 0; };   // act: 1 choose, 2 prev page, 3 next page, 4 the rest
     std::vector<Hit> hits;
+    std::vector<int> overflow;                // the open family's effects that have no key of their own (in "+N ▾")
     void paint(juce::Graphics& g) override {
         // 2.1: one clean row - the six families as tabs, then the open family's effects as keys with room between them
         hits.clear();
@@ -895,13 +945,28 @@ public:
         auto nmOf = [&](int ci) { juce::String n = U(ct[(size_t) ci].name); return n.length() <= 3 ? n : niceName(n); };
         auto chipW = [&](int ci) { return (int) juce::GlyphArrangement::getStringWidth(fnt(cfs), nmOf(ci)) + 40; };
         auto totalW = [&] { int t = 0; for (int ci : fc) t += chipW(ci) + gap; return t - gap; };
-        while (totalW() > area.getWidth() && cfs > 8.5f) { cfs -= 0.5f; gap = juce::jmax(5, gap - 1); }
+        while (totalW() > area.getWidth() && cfs > 9.5f) { cfs -= 0.5f; gap = juce::jmax(6, gap - 1); }
+        // 2.7: when they don't all fit, the open one is always among the keys, and "+N" opens a list of the rest (each one usable)
+        {
+            int fit = 0, xx = area.getX(); const int moreW = 64;
+            for (int k = 0; k < fc.size(); ++k) { int w = chipW(fc[k]); bool last = k == fc.size() - 1;
+                if (xx + w > area.getRight() - (last ? 0 : moreW + gap)) break; xx += w + gap; ++fit; }
+            if (fit < fc.size()) {
+                int open = -1; for (int k = 0; k < fc.size(); ++k) if (c.focusFx() == juce::String(ct[(size_t) fc[k]].key)) open = k;
+                if (open >= fit && fit > 0) { int v = fc[open]; fc.remove(open); fc.insert(fit - 1, v); }
+            }
+            overflow.clear(); for (int k = fit; k < fc.size(); ++k) overflow.push_back(fc[k]);
+        }
         int x = area.getX();
         for (int k = 0; k < fc.size(); ++k) {
             int ci = fc[k]; int w = chipW(ci);
-            if (x + w > area.getRight()) {     // no room: one more key leads to the rest
-                juce::Rectangle<int> mr(x, area.getCentreY() - kh / 2, juce::jmin(54, area.getRight() - x), kh);
-                if (mr.getWidth() > 30) { key(mr, false); label(g, "+" + juce::String(fc.size() - k), mr, 10.0f, Theme::sub(), 1, juce::Justification::centred); hits.push_back({ mr, c.fxFamily, -1, 0 }); }
+            if (k >= fc.size() - (int) overflow.size()) {     // no room: one more key opens the rest
+                juce::Rectangle<int> mr(x, area.getCentreY() - kh / 2, juce::jmin(64, juce::jmax(40, area.getRight() - x)), kh);
+                bool anyOn = false; for (int oc : overflow) anyOn = anyOn || c.fxUsed(ct[(size_t) oc].key);
+                key(mr, false);
+                if (anyOn) softLed(g, { (float) mr.getX() + 14.0f, (float) mr.getCentreY() }, 2.6f, col, true);
+                label(g, U("+") + juce::String((int) overflow.size()) + U(" ▾"), mr.withTrimmedLeft(anyOn ? 10 : 0), 10.0f, Theme::txt(), 1, juce::Justification::centred);
+                hits.push_back({ mr, c.fxFamily, -1, 4 });
                 break;
             }
             juce::Rectangle<int> r(x, area.getCentreY() - kh / 2, w, kh); x += w + gap;
@@ -921,6 +986,17 @@ public:
             if (it->act == 1) c.openLook(true);
             else if (it->act == 2) { if (c.cardPage > 0) { --c.cardPage; c.layoutCards(); } }
             else if (it->act == 3) { if (c.cardPage < c.numCardPages - 1) { ++c.cardPage; c.layoutCards(); } }
+            else if (it->act == 4) {          // the effects that did not fit: a list, each one opens
+                auto& ct = cardTable(); juce::PopupMenu m;
+                m.addSectionHeader("MORE EFFECTS");
+                for (int ci : overflow) m.addItem(1 + ci, niceName(U(ct[(size_t) ci].name)), true, c.fxUsed(ct[(size_t) ci].key));
+                m.addSeparator(); m.addItem(9999, U("+ Choose effects …"));
+                juce::Component::SafePointer<FxMap> sp(this); auto rr = it->r;
+                m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(rr)), [sp](int r) {
+                    if (sp == nullptr || r <= 0) return;
+                    if (r == 9999) sp->c.openLook(true); else sp->c.showCard(r - 1);
+                    sp->repaint(); });
+            }
             else if (it->card >= 0) c.showCard(it->card);
             else if (it->fam >= 0) c.showFamily(it->fam);
             repaint(); return;
@@ -932,7 +1008,7 @@ private:
 
 int Canvas::familyOf(const juce::String& k) {
     static const std::map<juce::String, int> F = {
-        { "eq", 0 }, { "beq", 0 }, { "drv", 0 }, { "swl", 0 }, { "tun", 0 }, { "wah", 0 }, { "flt", 0 }, { "oct", 0 }, { "pit", 0 }, { "crs", 0 }, { "tap", 0 }, { "pdl", 0 },
+        { "eq", 0 }, { "beq", 0 }, { "drv", 0 }, { "gtr", 0 }, { "swl", 0 }, { "tun", 0 }, { "wah", 0 }, { "flt", 0 }, { "oct", 0 }, { "pit", 0 }, { "crs", 0 }, { "tap", 0 }, { "pdl", 0 },
         { "trm", 1 }, { "phs", 1 }, { "cho", 1 }, { "flg", 1 }, { "vib", 1 }, { "rng", 1 },
         { "spc", 2 }, { "orb", 2 }, { "spr", 2 },
         { "dly", 3 }, { "rev", 3 }, { "fxb", 3 }, { "shd", 3 }, { "png", 3 }, { "stu", 3 },

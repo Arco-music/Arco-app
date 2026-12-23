@@ -44,6 +44,7 @@ void Engine::prepare(double sampleRate) {
     for (auto& v : qOut) v.assign(SUB, 0.0f);
     for (auto& a : accPhone) a.assign(SUB, 0.0f);
     synthNow.store(nullptr); mods.clear(); busToMod.clear(); graph.clear(); bus.clear();
+    XMod* xmod = nullptr;
     // ---- the shared buffers (sizes like the patch: 40 s loops, 2.3 s of pitch, 22 ms wave screens)
     auto mk = [&](const std::string& n, long frames, long ch) { auto& b = bufs[n]; b.name = n; b.resize(frames, ch); };
     for (const char* L : { "A", "B", "C", "D" }) {
@@ -133,6 +134,10 @@ void Engine::prepare(double sampleRate) {
         for (int i = 0; i < 4; ++i) { ip[(size_t) i] = B("live" + std::to_string(i + 1)); op[(size_t) i] = B("mx_l" + std::to_string(i + 1)); }
         for (int i = 0; i < 8; ++i) { ip[(size_t) i + 4] = B("trk" + std::to_string(i + 1)); op[(size_t) i + 4] = B("mx_t" + std::to_string(i + 1)); }
         graph.push_back([sm, ip, op]() mutable { sm->mx.process(ip.data(), op.data(), SUB); });
+        // 2.7: GUITAR - on each strip, after its mixing desk, before its DRIVE and sends (the send effects' module holds it)
+        xmod = new XMod(); mods.emplace_back(xmod); busToMod["st_xfx"] = (int) mods.size() - 1; xmod->fx.init(sr);
+        auto* xg = xmod;
+        graph.push_back([xg, op]() mutable { xg->fx.guitarInsert(op.data(), SUB); });
     }
     addNode<Channels>(this, mods, busToMod, graph, b, "st_ch", cat({ { "mx_l1", "mx_l2", "mx_l3", "mx_l4" }, names("mx_t", 1, 8), { "beat" } }),
                       cat({ CH, { "dryL", "dryR", "cueL", "cueR", "-", "to_cho", "to_dly", "to_rev", "to_fxb", "to_shd", "to_orb",
@@ -181,7 +186,7 @@ void Engine::prepare(double sampleRate) {
     addNode<Shadow>(this, mods, busToMod, graph, b, "st_shd", { "to_shd", "pitch", "halo_key" }, { "shdL", "shdR" });
     addNode<Orbit>(this, mods, busToMod, graph, b, "st_orb", { "to_orb" }, { "orbL", "orbR", "orb_pos", "orb_dm", "orb_mono" });
     {   // the new send effects: their returns join the dry mix (and SPACE) before the master
-        auto* xm = new XMod(); mods.emplace_back(xm); busToMod["st_xfx"] = (int) mods.size() - 1; xm->fx.init(sr);
+        auto* xm = xmod;                       // (made with the strips' mixing desk: GUITAR plays there)
         std::array<const float*, 12> chp; for (int i = 0; i < 12; ++i) chp[(size_t) i] = B("ch" + std::to_string(i));
         std::array<float*, ExtraFx::NFX> rp; for (int e = 0; e < ExtraFx::NFX; ++e) rp[(size_t) e] = B("xr_" + std::string(extraFxDefs()[(size_t) e].key));
         float* dl = B("dryL"); float* dr = B("dryR"); float* sp = B("to_spc"); float* bpm = B("ebpm"); float* pit = B("pitch"); float* syn = B("syn_mono");

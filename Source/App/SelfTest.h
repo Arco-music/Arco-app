@@ -521,6 +521,7 @@ inline int runSelfTest(AudioHost& h, const juce::File& dir) {
         check(silent < 0.001f, "  (control: no sends = the effects are silent)", silent);
         bool ok = true; juce::String bad;
         for (auto& d : extraFxDefs()) {
+            if (std::string(d.key) == "gtr") continue;      // (an insert, no return: tested on its own below)
             std::string sid = std::string(d.key) + "0";
             if (std::string(d.key) == "stu") m.set("stu_chance", 100);
             if (std::string(d.key) == "oct") m.set("oct_down", 80);
@@ -846,6 +847,43 @@ inline int runSelfTest(AudioHost& h, const juce::File& dir) {
         check(path != nullptr && learn::find(&cv, "send:dly") != nullptr && learn::find(&cv, "trk1:rec") != nullptr, "  every control has a stable name");
         m.set("master", 75); h.clearMidiMap();
         check(h.linkText("p:master").isEmpty(), "  FORGET ALL unlinks everything");
+    }
+    // 2.7: GUITAR - every style turns a bowed note into a guitar at a sensible level; at AMOUNT 0 the strip is untouched
+    {
+        ExtraFx fx; fx.init(48000.0);
+        auto setp = [&](const std::string& n, double v) { fx.setp(fx.paramIndex(n), v); };
+        auto run = [&](int style, double amt, double& rmsIn, double& rmsOut, double& hiOut, bool& same, bool& fin) {
+            fx.init(48000.0); setp("gtr0", amt); setp("gtr_style", style);
+            static const double P[8][5] = { { 0, 18, 62, 45, 70 }, { 0, 45, 55, 40, 80 }, { 0, 55, 45, 35, 85 }, { 0, 70, 55, 40, 85 },
+                                            { 0, 88, 60, 50, 90 }, { 55, 85, 40, 20, 75 }, { 0, 12, 25, 30, 80 }, { 0, 25, 70, 20, 60 } };
+            setp("gtr_oct", P[style][0]); setp("gtr_gain", P[style][1]); setp("gtr_tone", P[style][2]); setp("gtr_pick", P[style][3]); setp("gtr_cab", P[style][4]); setp("gtr_ret", 70);
+            std::vector<float> zero(64, 0.0f); std::vector<std::vector<float>> st(12, zero);
+            float* ptr[12]; double ph = 0, si = 0, so = 0, sh = 0, hpz = 0; same = true; fin = true; long cnt = 0;
+            for (int b = 0; b < 48000 / 64; ++b) {
+                for (int s = 0; s < 12; ++s) { std::fill(st[(size_t) s].begin(), st[(size_t) s].end(), 0.0f); ptr[s] = st[(size_t) s].data(); }
+                float orig[64];
+                for (int i = 0; i < 64; ++i) {               // a bowed note: a saw with vibrato, swelling in
+                    double t = (b * 64 + i) / 48000.0, f = 196.0 * (1.0 + 0.004 * std::sin(2 * M_PI * 5.5 * t));
+                    ph += f / 48000.0; if (ph >= 1) ph -= 1;
+                    orig[i] = st[0][(size_t) i] = (float) ((2 * ph - 1) * 0.25 * std::min(1.0, t * 8));
+                }
+                fx.guitarInsert(ptr, 64);
+                for (int i = 0; i < 64; ++i) {
+                    float y = st[0][(size_t) i]; if (!std::isfinite(y)) fin = false; if (y != orig[i]) same = false;
+                    if (b * 64 + i > 12000) { si += orig[i] * orig[i]; so += (double) y * y; double hp = y - hpz; hpz = y; sh += hp * hp; ++cnt; }
+                }
+            }
+            rmsIn = std::sqrt(si / cnt); rmsOut = std::sqrt(so / cnt); hiOut = std::sqrt(sh / cnt);
+        };
+        bool allOk = true; juce::String worst;
+        for (int st2 = 0; st2 < 8; ++st2) {
+            double ri, ro, hi; bool same, fin; run(st2, 100, ri, ro, hi, same, fin);
+            bool ok = fin && !same && ro > ri * 0.25 && ro < ri * 4.0;
+            if (!ok) { allOk = false; worst << st2 << ":" << juce::String(ro / ri, 2) << " "; }
+        }
+        double ri, ro, hi; bool same, fin; run(1, 0, ri, ro, hi, same, fin);
+        check(allOk && same && fin, "GUITAR: eight styles at a sensible level, AMOUNT 0 leaves the strip as it was", allOk && same ? 1.0 : 0.0);
+        if (!allOk) std::printf("  guitar levels off: %s\n", worst.toRawUTF8());
     }
     // 2.7: where a MIDI keyboard plays - AUTO follows the screen, or always one place; a note is let go where it was played
     {

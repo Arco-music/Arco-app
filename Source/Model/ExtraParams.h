@@ -57,6 +57,10 @@ inline const std::vector<ExtraFxDef>& extraFxDefs() {
         { "tlk", "TALK", "the sound says A E I O U", { { "SEND", "SEND" }, { "tlk_vowel", "VOWEL" }, { "tlk_move", "MOVE" }, { "tlk_follow", "FOLLOW" },
                                                     { "tlk_reso", "RESO" }, { "tlk_ret", "RETURN" }, { "tlk_spc", "→ SPACE" } },
           { 0, 50, 30, 60, 75, 10 } },
+        // 2.7: an insert, not a send: the strip's AMOUNT is how much of it becomes guitar
+        { "gtr", "GUITAR", "cello → electric guitar", { { "SEND", "AMOUNT" }, { "gtr_oct", "OCTAVE" }, { "gtr_gain", "GAIN" }, { "gtr_tone", "TONE" },
+                                                        { "gtr_pick", "PICK" }, { "gtr_cab", "CABINET" }, { "gtr_ret", "LEVEL" } },
+          { 0, 45, 55, 40, 80, 70 } },
     };
     return d;
 }
@@ -76,6 +80,7 @@ inline const std::vector<ParamDef>& extraParams() {
         }
         v.push_back({ "pdl_down", { "st_xfx" }, 0, 0, 1, 3, 1 });     // the pedal itself (a button, the MIDI sustain pedal) - not saved
         v.push_back({ "fbk_stop", { "st_xfx" }, 0, 0, 1, 3, 1 });     // FEEDBACK: let it die away now
+        v.push_back({ "gtr_style", { "st_xfx" }, 1, 0, 7, 1, 2 });    // GUITAR: CLEAN CRUNCH BLUES ROCK METAL FUZZ JAZZ AMBIENT
         return v;
     }();
     return p;

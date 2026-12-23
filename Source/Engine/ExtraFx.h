@@ -4,6 +4,7 @@
 // before the master (so GLUE / the limiter / SPACE treat them like everything else).
 // An effect that nobody sends to (and that has rung out) costs nothing.
 #include <vector>
+#include <array>
 #include <string>
 #include <map>
 #include <cmath>
@@ -55,6 +56,7 @@ public:
         for (auto& r : rt) r.init((int) (0.01 * sr));
         stuBuf.assign((size_t) (4.5 * sr), 0.0f); stuW = 0;
         initPedal(); initFeedback(); initNew();
+        for (auto& gs : gst) { gs = GStrip(); gs.buf.assign(4096, 0.0f); }
         for (auto& s : sv) s.reset();
         std::fill(std::begin(tail), std::end(tail), 0);
         std::fill(std::begin(g), std::end(g), 0.0f);
@@ -105,6 +107,22 @@ public:
     }
     static constexpr int SUBMAX = 64;
     std::vector<double> vals;
+
+    // ---- 2.7: GUITAR - an insert on each strip (before its DRIVE and sends): the cello becomes an electric guitar.
+    // The strip's AMOUNT (gtr0 … gtr11) is how much guitar (0 = the strip as it was, 100 = only the guitar).
+    // octave up (two rotating heads) → no wooden body → a pick on every note → a gate → the amp (by STYLE) → TONE → the CABINET
+    void guitarInsert(float* const* strips, int n) {
+        if (gtrIdx[0] < 0) for (int s = 0; s < 12; ++s) gtrIdx[s] = paramIndex("gtr" + std::to_string(s));
+        if (gtrIdx[0] < 0) return;
+        const int st = std::clamp((int) std::lround(pv("gtr_style")), 0, 7);
+        for (int s = 0; s < 12; ++s) {
+            auto& G = gst[(size_t) s];
+            float tgt = (float) vals[(size_t) gtrIdx[s]] / 100.0f;
+            if (tgt <= 0.0f && G.amt < 1e-4f) { G.amt = 0; continue; }
+            if (strips[s] == nullptr) continue;
+            guitarStrip(G, strips[s], n, tgt, st);
+        }
+    }
 
 private:
     double sr = 48000;
@@ -488,6 +506,94 @@ private:
         }
     }
     // ================================================================ 1.4
+
+    // ---- GUITAR (2.7)
+    struct GStrip {
+        XSvf hp, body, pk, aa, mid, tlo, scoop, c1, c2, cres, cpres, chp, dc, nz;
+        std::vector<float> buf; int w = 0; float ph = 0;
+        float envF = 0, envS = 0, gate = 0, amt = 0; juce::uint32 rnd = 22222u;
+    };
+    std::array<GStrip, 12> gst;
+    int gtrIdx[12] = { -1 };
+    float pv(const char* k) const { auto it = idx.find(k); return it == idx.end() ? 0.0f : (float) vals[(size_t) it->second]; }
+    float gco(float hz) const { return (float) std::tan(juce::MathConstants<double>::pi * std::min((double) hz, sr * 0.45) / sr); }
+    void guitarStrip(GStrip& G, float* x, int n, float tgt, int st) {
+        //                         CLEAN CRUNCH BLUES ROCK METAL FUZZ  JAZZ AMBIENT
+        static const float maxDb[8] = { 16,   30,    32,   38,  48,   52,   10,  18 };
+        static const float hpHz[8]  = { 90,   100,   90,   110, 150,  80,   70,  110 };
+        static const float midDb[8] = { 0,    3,     4,    4,   -2,   2,    0,   -1 };
+        static const float midHz[8] = { 800,  900,   750,  850, 700,  800,  600, 1000 };
+        static const float scp[8]   = { 0,    0,     0,    0.1f, 0.45f, 0.15f, 0, 0.1f };
+        static const float bright[8]= { 0.15f, 0,    -0.1f, 0,  0.1f, -0.2f, -0.5f, 0.3f };
+        const float oct = pv("gtr_oct") / 100.0f, gain = pv("gtr_gain") / 100.0f, tone = pv("gtr_tone") / 100.0f;
+        const float pick = pv("gtr_pick") / 100.0f, cab = pv("gtr_cab") / 100.0f, lvl = pv("gtr_ret") / 100.0f;
+        const float g = std::pow(10.0f, gain * maxDb[st] / 20.0f);
+        const float norm = 0.25f / std::tanh(g * 0.25f);                    // a usual cello level comes out as loud as it went in
+        const float outG = norm * (lvl / 0.7f) * (lvl / 0.7f);
+        const float aF = 1.0f - std::exp(-1.0f / (float) (0.001 * sr)), rF = 1.0f - std::exp(-1.0f / (float) (0.030 * sr));
+        const float aS = 1.0f - std::exp(-1.0f / (float) (0.040 * sr)), rS = 1.0f - std::exp(-1.0f / (float) (0.200 * sr));
+        const float gOn = 1.0f - std::exp(-1.0f / (float) (0.001 * sr)), gOff = 1.0f - std::exp(-1.0f / (float) (0.090 * sr));
+        const float thr = 0.0015f + gain * gain * 0.006f * (maxDb[st] / 40.0f);
+        const float W = (float) (0.028 * sr); const int N = (int) G.buf.size();
+        const float midA = std::pow(10.0f, midDb[st] / 20.0f) - 1.0f;
+        const float tilt = (tone - 0.5f) * 1.6f + bright[st];
+        const float cabLp = 6800.0f - cab * 2600.0f;
+        const float gHp = gco(hpHz[st]), gBody = gco(230), gMid = gco(midHz[st]), gAa = gco(st == 4 || st == 5 ? 6000.0f : 8000.0f), gLo = gco(700);
+        const float gScoop = gco(480), gC = gco(cabLp), gRes = gco(115), gPres = gco(2600), gChp = gco(75), gDc = gco(12), gNz = gco(3200);
+        for (int i = 0; i < n; ++i) {
+            G.amt += 0.0015f * (tgt - G.amt);
+            float in = x[i], y = in, lp, bp, hp;
+            // octave up: two read heads sweeping through the last 28 ms at double speed, crossfaded
+            G.buf[(size_t) G.w] = in; G.w = (G.w + 1) % N;
+            if (oct > 0.001f) {
+                G.ph += 1.0f / W; if (G.ph >= 1.0f) G.ph -= 1.0f;
+                float p2 = G.ph + 0.5f; if (p2 >= 1.0f) p2 -= 1.0f;
+                auto tap = [&](float d) { float rp = (float) G.w - 1.0f - d; while (rp < 0) rp += (float) N; int i0 = (int) rp; float f = rp - (float) i0;
+                                          return G.buf[(size_t) (i0 % N)] + (G.buf[(size_t) ((i0 + 1) % N)] - G.buf[(size_t) (i0 % N)]) * f; };
+                float up = tap(W * (1.0f - G.ph)) * std::sin(juce::MathConstants<float>::pi * G.ph) + tap(W * (1.0f - p2)) * std::sin(juce::MathConstants<float>::pi * p2);
+                y = in * std::sqrt(1.0f - oct) + up * std::sqrt(oct);
+            }
+            // no wooden body, no rumble
+            G.hp.tick(y, gHp, 1.4f, lp, bp, hp); y = hp;
+            G.body.tick(y, gBody, 1.0f, lp, bp, hp); y -= 0.55f * bp;
+            // the pick: every new note starts with a click and a little more level
+            float a = std::abs(y);
+            G.envF += (a > G.envF ? aF : rF) * (a - G.envF);
+            G.envS += (a > G.envS ? aS : rS) * (a - G.envS);
+            float tr = juce::jlimit(0.0f, 3.0f, (G.envF - G.envS * 1.15f) / (G.envS + 1e-4f));
+            G.rnd = G.rnd * 1664525u + 1013904223u; float nz = ((float) (G.rnd >> 9) / 4194304.0f - 1.0f);
+            G.nz.tick(nz, gNz, 2.5f, lp, bp, hp);
+            y = y * (1.0f + pick * 1.6f * std::min(1.0f, tr)) + bp * pick * std::min(1.0f, tr) * G.envF * 0.9f;
+            // the gate: the amp's hiss stays quiet between notes
+            G.gate += ((G.envS > thr ? 1.0f : 0.0f) - G.gate) * (G.envS > thr ? gOn : gOff);
+            // the amp
+            G.mid.tick(y, gMid, 1.2f, lp, bp, hp); y += midA * bp;
+            G.aa.tick(y, gAa, 1.0f, lp, bp, hp); y = lp;
+            float u = y * g, o;
+            switch (st) {
+                case 1: case 3: o = std::tanh(u + 0.25f) - 0.2449f; break;                       // CRUNCH, ROCK: a valve pushed (asymmetric)
+                case 2: o = u >= 0 ? std::tanh(u) : std::tanh(u * 0.7f) / 0.85f; break;           // BLUES: soft, uneven
+                case 4: o = std::tanh(2.5f * std::tanh(u)); break;                               // METAL: two stages, tight
+                case 5: o = juce::jlimit(-1.0f, 1.0f, u); o = 0.8f * o + 0.2f * std::tanh(3.0f * o); break;   // FUZZ: clipped hard
+                default: o = std::tanh(u); break;                                                // CLEAN, JAZZ, AMBIENT
+            }
+            G.dc.tick(o, gDc, 1.4f, lp, bp, hp); o = hp;
+            // TONE: darker / brighter; METAL scoops the middle
+            G.tlo.tick(o, gLo, 0.8f, lp, bp, hp); o = lp + hp * juce::jlimit(0.05f, 2.4f, 1.0f + tilt);
+            if (scp[st] > 0) { G.scoop.tick(o, gScoop, 1.3f, lp, bp, hp); o -= scp[st] * bp; }
+            // the CABINET: 4 x 12": low thump, a presence peak, nothing above ~5 kHz
+            G.chp.tick(o, gChp, 1.4f, lp, bp, hp); float cb = hp;
+            G.cres.tick(cb, gRes, 2.0f, lp, bp, hp); cb += 0.45f * bp;
+            G.cpres.tick(cb, gPres, 1.6f, lp, bp, hp); cb += 0.35f * bp;
+            G.c1.tick(cb, gC, 1.3f, lp, bp, hp); cb = lp;
+            G.c2.tick(cb, gC, 1.3f, lp, bp, hp); cb = lp;
+            o = o * (1.0f - cab) * 0.6f + cb * cab;
+            float wet = o * outG * G.gate;
+            if (!std::isfinite(wet)) { G = GStrip(); G.buf.assign(4096, 0.0f); wet = 0; }
+            x[i] = in * (1.0f - G.amt) + wet * G.amt;
+        }
+    }
+
     void initNew() {
         for (auto& b : vcM) b.reset(); for (auto& b : vcC) b.reset();
         std::fill(std::begin(vcEnv), std::end(vcEnv), 0.0f);

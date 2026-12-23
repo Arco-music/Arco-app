@@ -925,6 +925,7 @@ void AudioHost::saveSetup() {
     { juce::Array<juce::var> ph; for (auto& kv : phones.remembered) { auto* x = new juce::DynamicObject(); x->setProperty("name", kv.first); x->setProperty("live", kv.second); ph.add(juce::var(x)); }
       o->setProperty("phones", ph); }
     { juce::Array<juce::var> pm; for (auto& a : phones.manual) pm.add(a); o->setProperty("phoneAddresses", pm); }
+    o->setProperty("gtr1", true);
     { juce::Array<juce::var> vc; for (auto& k : visibleCards) vc.add(k); o->setProperty("cards", vc); }
     { juce::Array<juce::var> rs; for (auto& k : recentSongs) rs.add(k); o->setProperty("recent", rs); }
     juce::Array<juce::var> pd; for (auto& p : pedal) { pd.add(p.type); pd.add(p.num); pd.add(p.ch); }
@@ -969,6 +970,7 @@ void AudioHost::loadSetup(bool openDevice) {
         if (auto* rs = v["recent"].getArray()) for (auto& k : *rs) if (juce::File(k.toString()).isDirectory()) recentSongs.add(k.toString());
         if (auto* vc = v["cards"].getArray()) { visibleCards.clear(); for (auto& k : *vc) visibleCards.add(k.toString()); }
         if (!v.hasProperty("beq1") && !visibleCards.contains("beq")) visibleCards.insert(1, "beq");   // 2.4: the new BAND EQ shows once
+        if (!v.hasProperty("gtr1") && !visibleCards.contains("gtr")) visibleCards.add("gtr");            // 2.7: the new GUITAR shows once
         if (auto* ml = v["midimap"].getArray()) { const juce::ScopedLock sl(midiLock); midiLinks.clear();
             for (auto& x : *ml) midiLinks.push_back({ x["id"].toString(), (int) x["t"], (int) x["n"], (int) x["c"] }); }
         if (auto* pd = v["pedals"].getArray())

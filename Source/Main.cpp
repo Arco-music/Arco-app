@@ -298,6 +298,10 @@ public:
             for (auto& p : S) if (nm == p.first) sc = p.second;
             if (sc == Screen::Studio && cmd.contains("studiodemo")) studioDemoSong(cmd);
             mc->shell.show(sc);
+            if (cmd.contains("card=")) { auto k = cmd.fromFirstOccurrenceOf("card=", false, false).upToFirstOccurrenceOf(" ", false, false).removeCharacters("\"'"); auto& ct = arco::cardTable();
+                if (!host->visibleCards.contains(k)) host->visibleCards.add(k);
+                mc->canvas.layoutCards();
+                for (int i = 0; i < (int) ct.size(); ++i) if (k == ct[(size_t) i].key) mc->canvas.showCard(i); }
             if (sc == Screen::Studio && cmd.contains("studiodemo")) { host->studio.pos = 48000 * 12;
                 if (cmd.contains("studiomix")) if (auto* sv = mc->shell.studioView()) sv->keyPressed(juce::KeyPress(juce::KeyPress::tabKey)); }
             if (sc == Screen::Patcher) mc->shell.patcher->demo(cmd);
@@ -334,7 +338,7 @@ public:
         if (cmd.contains("lives=")) host->nLive = cmd.fromFirstOccurrenceOf("lives=", false, false).getIntValue();
         if (cmd.contains("tracks=")) mc->canvas.shotTracks = cmd.fromFirstOccurrenceOf("tracks=", false, false).getIntValue();
         if (cmd.contains("fam=")) mc->canvas.showFamily(cmd.fromFirstOccurrenceOf("fam=", false, false).getIntValue());
-        if (cmd.contains("card=")) { auto k = cmd.fromFirstOccurrenceOf("card=", false, false).upToFirstOccurrenceOf(" ", false, false); auto& ct = arco::cardTable();
+        if (cmd.contains("card=")) { auto k = cmd.fromFirstOccurrenceOf("card=", false, false).upToFirstOccurrenceOf(" ", false, false).removeCharacters("\"'"); auto& ct = arco::cardTable();
             if (!host->visibleCards.contains(k)) host->visibleCards.add(k);
             for (int i = 0; i < (int) ct.size(); ++i) if (k == ct[(size_t) i].key) mc->canvas.showCard(i);
             if (k == "beq") { auto& m = host->model; int st = m.selected; auto sid = [st](const char* f) { return std::string("mx_") + f + std::to_string(st); };
@@ -368,7 +372,12 @@ public:
         if (cmd.contains("learn")) mc->canvas.setMidiLearn(true);
         if (cmd.contains("import=")) mc->canvas.requestImport(juce::File(cmd.fromFirstOccurrenceOf("import=", false, false).upToFirstOccurrenceOf(" ", false, false)), 2);
         if (cmd.contains("amdemo")) { amDemo(mc, out); return; }
-        juce::Timer::callAfterDelay(cmd.contains("import=") ? 4000 : 1500, [this, mc, out] {
+        juce::Timer::callAfterDelay(cmd.contains("import=") ? 4000 : 1500, [this, mc, out, cmd] {
+            if (cmd.contains("card=") && arco::Theme::softUI()) {          // (the look is set by now: open that effect in the panel)
+                auto k = cmd.fromFirstOccurrenceOf("card=", false, false).upToFirstOccurrenceOf(" ", false, false).removeCharacters("\"'"); auto& ct = arco::cardTable();
+                for (int i = 0; i < (int) ct.size(); ++i) if (k == ct[(size_t) i].key) mc->canvas.showCard(i);
+                if (cmd.contains("gtrstyle=")) arco::guitarStyleForShot(host->model, cmd.fromFirstOccurrenceOf("gtrstyle=", false, false).getIntValue());
+            }
             auto img = mc->createComponentSnapshot(mc->getLocalBounds(), true, 2.0f);
             juce::PNGImageFormat png; juce::FileOutputStream os(out); os.setPosition(0); os.truncate(); png.writeImageToStream(img, os);
             delete mc; quit(); });
