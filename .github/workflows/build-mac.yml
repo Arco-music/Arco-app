@@ -6,6 +6,11 @@ on:
     branches: [main]
     paths-ignore: ["Score/**", ".github/workflows/build-score.yml"]
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Mac machine for the Mac app (macos-15, or macos-15-intel when Apple-silicon machines are busy)"
+        required: false
+        default: "macos-15"
 concurrency:
   group: arco-build
   cancel-in-progress: true
@@ -15,7 +20,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac_runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
       - name: Get JUCE 8.0.4
